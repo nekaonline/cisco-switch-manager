@@ -30,15 +30,18 @@ const NAV = [
       { id: 'sec:security', title: 'سخت‌سازی امنیتی', icon: 'security' },
       { id: 'sec:aaa', title: 'AAA و 802.1X', icon: 'aaa' },
       { id: 'sec:zero_trust', title: 'اعتماد صفر', icon: 'zero' },
+      { id: 'sec:external_access', title: 'دسترسی از خارج', icon: 'globe' },
       { id: 'scan', title: 'اسکن امنیتی', icon: 'scan' },
     ]
   },
   {
     group: 'خروجی و مدیریت', items: [
       { id: 'preview', title: 'پیکربندی تولیدشده', icon: 'code' },
+      { id: 'links', title: 'سابقه لینک و کاربران', icon: 'activity' },
       { id: 'reports', title: 'گزارش‌های مدیریتی', icon: 'report' },
       { id: 'snapshots', title: 'پشتیبان‌گیری و بازیابی', icon: 'history' },
-      { id: 'audit', title: 'حسابرسی سامانه', icon: 'audit' },
+      { id: 'history', title: 'تاریخچه ویرایش', icon: 'edit' },
+      { id: 'audit', title: 'حسابرسی و ورودها', icon: 'audit' },
       { id: 'users', title: 'کاربران', icon: 'users', adminOnly: true },
       { id: 'settings', title: 'تنظیمات', icon: 'settings' },
     ]
@@ -53,8 +56,10 @@ const PAGE_META = {
   scan: ['اسکن امنیتی', 'ارزیابی ریسک و یافته‌های امنیتی'],
   preview: ['پیکربندی تولیدشده', 'خروجی نهایی دستورهای IOS'],
   reports: ['گزارش‌های مدیریتی', 'گزارش‌های آماده چاپ'],
+  links: ['سابقه لینک و کاربران', 'تاریخچه بالا/پایین شدن پورت‌ها و دستگاه‌های متصل'],
   snapshots: ['پشتیبان‌گیری و بازیابی', 'ذخیره، مقایسه و بازگردانی پیکربندی دستگاه'],
-  audit: ['حسابرسی سامانه', 'رویدادهای کاربران سامانه'],
+  history: ['تاریخچه ویرایش', 'چه کسی چه تنظیمی را چه زمانی تغییر داده'],
+  audit: ['حسابرسی و ورودها', 'عملیات کاربران و سابقه ورود با IP و MAC'],
   users: ['کاربران', 'مدیریت دسترسی‌ها'],
   settings: ['تنظیمات', 'پیکربندی سامانه و حساب کاربری'],
 };
@@ -163,6 +168,7 @@ async function startApp() {
   document.getElementById('roBadge').classList.toggle('hidden', !State.app.read_only);
 
   State.meta = await apiTry('/api/meta', {}, null);
+  await loadPortRoles();
   renderNav();
   await loadDevices();
   if (State.devices.length && !State.deviceId) await selectDevice(State.devices[0].id, false);
@@ -257,6 +263,11 @@ async function loadIntent() {
   if (res) { State.intent = res.intent; State.dirty = false; }
 }
 
+async function loadPortRoles() {
+  const res = await apiTry('/api/port-roles', {}, null);
+  State.portRoles = (res && res.items) || [];
+}
+
 async function loadSnapshots() {
   if (!State.deviceId) { State.snapshots = []; return; }
   const res = await apiTry(`/api/devices/${State.deviceId}/snapshots`, {}, null);
@@ -310,6 +321,20 @@ document.addEventListener('click', async (ev) => {
   const pkgApply = ev.target.closest('[data-pkg-apply]');
   if (pkgApply) { await applyPackage(pkgApply.getAttribute('data-pkg-apply')); return; }
 
+  const linkTab = ev.target.closest('[data-link-tab]');
+  if (linkTab) { LinkUI.tab = linkTab.getAttribute('data-link-tab'); await navigate('links'); return; }
+
+  const auditTab = ev.target.closest('[data-audit-tab]');
+  if (auditTab) { AuditUI.tab = auditTab.getAttribute('data-audit-tab'); await navigate('audit'); return; }
+
+  const dhcpChip = ev.target.closest('[data-dhcp-port]');
+  if (dhcpChip) {
+    const name = dhcpChip.getAttribute('data-dhcp-port');
+    const on = !(pathGet(State.intent, 'dhcp.excluded_ports', []) || []).includes(name);
+    toggleDhcpExclude(name, on);
+    return;
+  }
+
   const portChip = ev.target.closest('[data-port]');
   if (portChip) { togglePort(portChip.getAttribute('data-port')); return; }
 
@@ -328,9 +353,29 @@ document.addEventListener('change', async (ev) => {
   if (ev.target.id === 'backupKindFilter') {
     BackupUI.filterKind = ev.target.value; await navigate('snapshots');
   }
+  if (ev.target.id === 'portDeviceRoleFilter') {
+    syncFormToState(); PortsUI.deviceRoleFilter = ev.target.value; rerenderSection();
+  }
+  if (ev.target.id === 'portColorBy') {
+    syncFormToState(); PortsUI.colorBy = ev.target.value; rerenderSection();
+  }
   const cmp = ev.target.closest('[data-cmp]');
   if (cmp) { toggleCompare(Number(cmp.getAttribute('data-cmp')), cmp.checked); }
+  const dhcpChk = ev.target.closest('[data-port-dhcp]');
+  if (dhcpChk) { toggleDhcpExclude(dhcpChk.getAttribute('data-port-dhcp'), dhcpChk.checked); }
 });
+
+/** افزودن/حذف پورت از فهرست مستثنی DHCP بدون بازسازی کل صفحه */
+function toggleDhcpExclude(name, on) {
+  const list = new Set(pathGet(State.intent, 'dhcp.excluded_ports', []) || []);
+  if (on) list.add(name); else list.delete(name);
+  pathSet(State.intent, 'dhcp.excluded_ports', Array.from(list));
+  markDirty();
+  const chip = document.querySelector(`.port-chip[data-dhcp-port="${CSS.escape(name)}"]`);
+  if (chip) chip.classList.toggle('sel', on);
+  const box = document.querySelector(`[data-port-dhcp="${CSS.escape(name)}"]`);
+  if (box) box.checked = on;
+}
 
 /** انتخاب حداکثر دو نسخه برای مقایسه؛ انتخاب سوم، قدیمی‌ترین را جایگزین می‌کند. */
 function toggleCompare(id, checked) {
@@ -357,6 +402,17 @@ function toggleCompare(id, checked) {
 }
 
 document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'linkSearch') {
+    clearTimeout(window.__lt);
+    const v = ev.target.value;
+    window.__lt = setTimeout(async () => {
+      LinkUI.search = v;
+      await navigate('links');
+      const el = document.getElementById('linkSearch');
+      if (el) { el.focus(); el.setSelectionRange(v.length, v.length); }
+    }, 350);
+    return;
+  }
   if (ev.target.id === 'portSearch') {
     clearTimeout(window.__pt);
     const v = ev.target.value;
@@ -556,6 +612,54 @@ async function handleAction(action, el, ev) {
 
     /* ---------- زنده ---------- */
     case 'live-refresh': await navigate('live'); break;
+
+    /* ---------- نقش دستگاه، لینک، تاریخچه ---------- */
+    case 'role-new': openRoleModal(); break;
+    case 'role-edit':
+      openRoleModal((State.portRoles || []).find(
+        (r) => r.key === el.getAttribute('data-key'))); break;
+    case 'role-del': {
+      const key = el.getAttribute('data-key');
+      const role = (State.portRoles || []).find((r) => r.key === key) || {};
+      confirmBox('حذف نقش دستگاه',
+        `نقش «${esc(role.title || key)}» حذف می‌شود و از ${fa(role.usage || 0)} پورت برداشته خواهد شد.`,
+        async () => {
+          const r = await apiTry(`/api/port-roles/${encodeURIComponent(key)}`,
+            { method: 'DELETE' }, 'در حال حذف…');
+          if (r) {
+            toast(`نقش حذف شد؛ ارجاع در ${fa(r.cleaned_devices)} دستگاه پاک شد.`, 'ok');
+            await loadPortRoles(); await navigate('settings');
+          }
+        }, true, 'حذف');
+      break;
+    }
+    case 'telemetry-collect': await collectTelemetry(); break;
+    case 'telemetry-export':
+      window.open(`/api/devices/${State.deviceId}/telemetry/export`, '_blank'); break;
+    case 'login-export': await exportLoginHistory(); break;
+    case 'link-filter': {
+      LinkUI.iface = el.getAttribute('data-iface') || '';
+      LinkUI.tab = LinkUI.iface ? 'events' : LinkUI.tab;
+      await navigate('links'); break;
+    }
+    case 'hist-view': await viewHistoryEntry(Number(el.getAttribute('data-id'))); break;
+    case 'hist-revert': {
+      const id = Number(el.getAttribute('data-id'));
+      confirmBox('بازگرداندن ویرایش',
+        'پیکربندی در حال ویرایش به وضعیت ثبت‌شده در این رکورد برمی‌گردد. این کار چیزی روی دستگاه اعمال نمی‌کند.',
+        async () => {
+          const r = await apiTry(`/api/history/${id}/revert`, { method: 'POST' },
+            'در حال بازگرداندن…');
+          if (r) { State.intent = r.intent; toast('پیکربندی بازگردانده شد.', 'ok'); await navigate('history'); }
+        });
+      break;
+    }
+    case 'dhcp-exclude-none': {
+      syncFormToState();
+      pathSet(State.intent, 'dhcp.excluded_ports', []);
+      markDirty(); rerenderSection(); break;
+    }
+    case 'dhcp-exclude-by-role': openDhcpExcludeByRole(); break;
 
     /* ---------- کاربران و تنظیمات ---------- */
     case 'user-new': openUserModal(); break;
@@ -1174,6 +1278,181 @@ function insertVlanTemplate() {
   markDirty();
   rerenderSection();
   toast('الگوی VLAN سازمانی درج شد. مقادیر را مطابق شبکه خود ویرایش کنید.', 'ok');
+}
+
+/* ---------- نقش دستگاه ---------- */
+const ROLE_COLOR_PRESETS = ['#4f7cff', '#22d3ee', '#16a34a', '#f59e0b', '#ef4444',
+  '#a855f7', '#ec4899', '#14b8a6', '#eab308', '#8b5cf6', '#64748b', '#f97316'];
+
+function openRoleModal(role) {
+  if (State.user.role !== 'admin') { toast('فقط مدیر می‌تواند نقش تعریف کند.', 'warn'); return; }
+  const editing = !!role;
+  const r = role || { color: '#4f7cff', icon: '🏷️', ps_maximum: 0, vlan: 0, sort_order: 100 };
+  openModal(editing ? `ویرایش نقش «${r.title}»` : 'نقش دستگاه جدید', `
+    <div class="alert info"><span class="ic">🏷️</span><div>
+      نقش، نوع دستگاه پشت پورت را مشخص می‌کند (مثلاً «دستگاه POS» یا «رادیولوژی»).
+      رنگ انتخابی در نمای کلی پورت‌ها استفاده می‌شود و مقادیر پیشنهادی هنگام
+      تخصیص نقش به پورت به‌کار می‌روند.</div></div>
+    <div class="grid g2">
+      ${editing ? `<div class="field"><label>شناسه (غیرقابل تغییر)</label>
+        <input type="text" class="mono" value="${attr(r.key)}" disabled></div>`
+      : `<div class="field"><label>شناسه انگلیسی <span class="req">*</span></label>
+        <input type="text" id="roKey" class="mono" placeholder="pos یا radiology">
+        <div class="help">فقط حروف انگلیسی، عدد، نقطه و خط تیره</div></div>`}
+      <div class="field"><label>عنوان فارسی <span class="req">*</span></label>
+        <input type="text" id="roTitle" value="${attr(r.title || '')}" placeholder="دستگاه POS"></div>
+    </div>
+    <div class="grid g3">
+      <div class="field"><label>نماد</label>
+        <input type="text" id="roIcon" value="${attr(r.icon || '')}" placeholder="💳" maxlength="4"></div>
+      <div class="field"><label>رنگ</label>
+        <input type="color" id="roColor" value="${attr(r.color || '#4f7cff')}"></div>
+      <div class="field"><label>ترتیب نمایش</label>
+        <input type="number" id="roSort" value="${attr(r.sort_order || 100)}" min="0" max="9999"></div>
+    </div>
+    <div class="row mb" style="gap:6px">
+      ${ROLE_COLOR_PRESETS.map((c) => `<span data-role-color="${attr(c)}"
+        style="width:24px;height:24px;border-radius:7px;background:${attr(c)};cursor:pointer;
+        border:2px solid ${c === (r.color || '') ? '#fff' : 'transparent'}"></span>`).join('')}
+    </div>
+    <div class="field"><label>توضیح</label>
+      <input type="text" id="roDesc" value="${attr(r.description || '')}"
+        placeholder="پایانه فروش — فقط ارتباط با سرور پرداخت"></div>
+    <div class="sec-divider">مقادیر پیشنهادی هنگام تخصیص به پورت</div>
+    <div class="grid g2">
+      <div class="field"><label>VLAN پیشنهادی (۰ = بدون پیشنهاد)</label>
+        <input type="number" id="roVlan" value="${attr(r.vlan || 0)}" min="0" max="4094"></div>
+      <div class="field"><label>حداکثر MAC مجاز (۰ = پیش‌فرض)</label>
+        <input type="number" id="roPs" value="${attr(r.ps_maximum || 0)}" min="0" max="132"></div>
+      <div class="field"><label>سیاست Zero-Trust پیشنهادی</label>
+        <select id="roZt">
+          ${[['', '— بدون پیشنهاد —'], ['full-access', 'دسترسی کامل'],
+      ['internet-only', 'فقط اینترنت'], ['internal-only', 'فقط شبکه داخلی'],
+      ['restricted', 'محدود به مقصد'], ['quarantine', 'قرنطینه'],
+      ['isolated', 'ایزوله']].map(([v, t]) =>
+        `<option value="${v}" ${(r.zt_policy || '') === v ? 'selected' : ''}>${t}</option>`).join('')}
+        </select></div>
+      <div class="field"><label class="switch">
+        <input type="checkbox" id="roDhcp" ${r.dhcp_exclude ? 'checked' : ''}>
+        <span class="track"></span><span class="lbl">مستثنی از DHCP
+          <small>برای دستگاه‌های با آدرس ثابت</small></span></label></div>
+    </div>`,
+    [{
+      text: editing ? 'ذخیره' : 'ایجاد نقش', cls: 'primary', onClick: async () => {
+        const body = {
+          title: document.getElementById('roTitle').value,
+          icon: document.getElementById('roIcon').value,
+          color: document.getElementById('roColor').value,
+          description: document.getElementById('roDesc').value,
+          vlan: Number(document.getElementById('roVlan').value || 0),
+          ps_maximum: Number(document.getElementById('roPs').value || 0),
+          zt_policy: document.getElementById('roZt').value,
+          dhcp_exclude: document.getElementById('roDhcp').checked,
+          sort_order: Number(document.getElementById('roSort').value || 100),
+        };
+        if (!editing) body.key = document.getElementById('roKey').value.trim();
+        if (!body.title) { toast('عنوان نقش الزامی است.', 'warn'); return; }
+        if (!editing && !body.key) { toast('شناسه نقش الزامی است.', 'warn'); return; }
+        const res = await apiTry(
+          editing ? `/api/port-roles/${encodeURIComponent(r.key)}` : '/api/port-roles',
+          { method: editing ? 'PUT' : 'POST', body }, 'در حال ذخیره…');
+        if (res) {
+          closeModal(); toast('نقش ذخیره شد.', 'ok');
+          await loadPortRoles(); await navigate('settings');
+        }
+      }
+    }, { text: 'انصراف', cls: 'ghost' }], true);
+}
+
+document.addEventListener('click', (ev) => {
+  const swatch = ev.target.closest('[data-role-color]');
+  if (swatch) {
+    const input = document.getElementById('roColor');
+    if (input) input.value = swatch.getAttribute('data-role-color');
+    document.querySelectorAll('[data-role-color]').forEach((s) => {
+      s.style.borderColor = s === swatch ? '#fff' : 'transparent';
+    });
+  }
+});
+
+function openDhcpExcludeByRole() {
+  if (!requireEdit()) return;
+  const roles = State.portRoles || [];
+  openModal('انتخاب پورت‌های بدون DHCP بر اساس نقش', `
+    <div class="alert info"><span class="ic">🚫</span><div>
+      همه پورت‌هایی که نقش انتخاب‌شده را دارند، به فهرست مستثنی از DHCP افزوده می‌شوند.</div></div>
+    ${roles.map((r) => `<label class="chk" style="display:flex;margin-bottom:9px">
+      <input type="checkbox" data-role-pick="${attr(r.key)}" ${r.dhcp_exclude ? 'checked' : ''}>
+      <span style="width:12px;height:12px;border-radius:4px;background:${attr(r.color)};
+        display:inline-block;margin-left:6px"></span>
+      <span>${esc(r.icon || '')} ${esc(r.title)}</span></label>`).join('')}`,
+    [{
+      text: 'اعمال', cls: 'primary', onClick: () => {
+        const keys = Array.from(document.querySelectorAll('[data-role-pick]:checked'))
+          .map((c) => c.getAttribute('data-role-pick'));
+        syncFormToState();
+        const ports = pathGet(State.intent, 'interfaces.list', []) || [];
+        const current = new Set(pathGet(State.intent, 'dhcp.excluded_ports', []) || []);
+        let added = 0;
+        ports.forEach((p) => {
+          if (keys.includes(p.device_role) && !current.has(p.name)) {
+            current.add(p.name); added++;
+          }
+        });
+        pathSet(State.intent, 'dhcp.excluded_ports', Array.from(current));
+        markDirty(); closeModal(); rerenderSection();
+        toast(`${fa(added)} پورت به فهرست مستثنی افزوده شد.`, 'ok');
+      }
+    }, { text: 'انصراف', cls: 'ghost' }]);
+}
+
+/* ---------- پایش لینک و تاریخچه ---------- */
+async function collectTelemetry() {
+  if (!requireEdit()) return;
+  const res = await apiTry(`/api/devices/${State.deviceId}/telemetry/collect`,
+    { method: 'POST', body: { resolve_dns: true } },
+    'در حال اتصال و خواندن وضعیت پورت‌ها…');
+  if (!res) return;
+  toast(`${fa(res.ports)} پورت خوانده شد · ${fa(res.up)} فعال · `
+    + `${fa(res.events)} تغییر ثبت شد · ${fa(res.endpoints)} دستگاه شناسایی شد`,
+    'ok', 'پایش کامل شد');
+  await navigate('links');
+}
+
+async function exportLoginHistory() {
+  const data = await apiTry('/api/login-history?limit=1000', {}, 'در حال آماده‌سازی…');
+  if (!data) return;
+  const head = ['زمان', 'نام کاربری', 'نتیجه', 'آدرس IP', 'آدرس MAC', 'دلیل', 'عامل کاربری'];
+  const rows = data.items.map((i) => [
+    dateFa(i.ts), i.username, i.ok ? 'موفق' : 'ناموفق', i.ip || '', i.mac || '',
+    i.reason || '', (i.user_agent || '').replace(/[",\n]/g, ' '),
+  ]);
+  const csv = [head, ...rows].map((r) =>
+    r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+  download('login-history.csv', csv, 'text/csv;charset=utf-8');
+}
+
+async function viewHistoryEntry(id) {
+  const e = await apiTry(`/api/history/${id}`, {}, 'در حال بارگذاری…');
+  if (!e) return;
+  const rows = (e.changes || []).map((c) => `<tr>
+    <td class="mono fs-s">${esc(c.path)}</td>
+    <td class="fs-s" style="color:#f87171">${esc(c.before)}</td>
+    <td class="fs-s" style="color:#4ade80">${esc(c.after)}</td></tr>`).join('');
+  openModal(`ویرایش ${dateFa(e.created_at)} — ${esc(e.created_by || '')}`, `
+    <div class="alert info"><span class="ic">📝</span><div>${esc(e.summary || '')}</div></div>
+    <div class="row mb">${(e.section_titles || []).map((t) =>
+    `<span class="badge info">${esc(t)}</span>`).join(' ')}</div>
+    <div class="tbl-wrap" style="max-height:420px"><table class="tbl"><thead><tr>
+      <th>مسیر تنظیم</th><th>مقدار قبلی</th><th>مقدار جدید</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="3" class="empty">جزئیاتی ثبت نشده</td></tr>'}</tbody>
+    </table></div>`,
+    [{ text: '↩ بازگرداندن این وضعیت', cls: 'primary', onClick: async () => {
+      closeModal();
+      const r = await apiTry(`/api/history/${id}/revert`, { method: 'POST' },
+        'در حال بازگرداندن…');
+      if (r) { State.intent = r.intent; toast('بازگردانده شد.', 'ok'); await navigate('history'); }
+    } }, { text: 'بستن', cls: 'ghost' }], true);
 }
 
 /* ---------- کاربران و تنظیمات ---------- */

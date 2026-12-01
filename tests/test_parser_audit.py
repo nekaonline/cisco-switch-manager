@@ -45,8 +45,9 @@ class TestParser(unittest.TestCase):
         self.assertEqual(comms.get("private"), "RW")
 
     def test_telnet_line_detected(self):
-        vty = [l for l in self.facts["lines"] if l["name"].startswith("line vty")]
-        self.assertTrue(any(l["transport_input"] == "all" for l in vty))
+        vty = [ln for ln in self.facts["lines"]
+               if ln["name"].startswith("line vty")]
+        self.assertTrue(any(ln["transport_input"] == "all" for ln in vty))
 
     def test_intent_round_trip_is_editable(self):
         self.assertEqual(self.intent["system"]["hostname"], "Switch")

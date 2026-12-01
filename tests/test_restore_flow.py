@@ -11,8 +11,8 @@ from unittest import mock
 
 os.environ.setdefault("CSM_DATA_DIR", tempfile.mkdtemp(prefix="csm-restore-"))
 
-from app import backup, db  # noqa: E402
-from app import device as dev  # noqa: E402
+from app import backup, db
+from app import device as dev
 
 OLD_CONFIG = """!
 hostname SW-OLD

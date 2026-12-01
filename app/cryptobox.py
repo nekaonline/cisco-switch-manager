@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import base64
 import hashlib
 import os
@@ -26,10 +27,8 @@ def _load_key() -> bytes:
 
     key = Fernet.generate_key()
     KEY_PATH.write_bytes(key)
-    try:
+    with contextlib.suppress(OSError):  # فایل‌سیستم‌های بدون پشتیبانی از chmod
         KEY_PATH.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0600
-    except OSError:  # pragma: no cover - فایل‌سیستم‌های خاص
-        pass
     return key
 
 

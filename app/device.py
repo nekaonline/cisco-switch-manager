@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import socket
 from typing import Any
@@ -108,10 +109,8 @@ class SwitchSession:
 
     def __exit__(self, exc_type, exc, tb):
         if self.conn:
-            try:
+            with contextlib.suppress(Exception):  # قطع اتصال نباید خطا بدهد
                 self.conn.disconnect()
-            except Exception:  # pragma: no cover
-                pass
         return False
 
     # ------------------------------------------------------------- خواندن

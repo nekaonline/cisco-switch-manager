@@ -40,7 +40,8 @@ class Section:
 
     @property
     def is_empty(self) -> bool:
-        return not [l for l in self.lines if l and not l.startswith("!")]
+        return not [line for line in self.lines
+                    if line and not line.startswith("!")]
 
     def to_dict(self) -> dict[str, Any]:
         return {"key": self.key, "title": self.title,
@@ -365,6 +366,11 @@ def gen_interfaces(intent: dict) -> Section:
 
         s.add(f"interface {ifname}")
         desc = V.safe_text(port.get("description"), "توضیح پورت", 180)
+        device_role = V.name(port.get("device_role"), "نقش دستگاه", allow_empty=True)
+        if device_role and device_role != "unassigned":
+            tag = f"[{device_role}]"
+            desc = f"{tag} {desc}".strip() if tag not in desc else desc
+            desc = V.safe_text(desc, "توضیح پورت", 180)
         if desc:
             s.add(f" description {desc}")
 
@@ -660,6 +666,24 @@ def gen_dhcp(intent: dict) -> Section:
             if pool.get("option43"):
                 s.add(f" option 43 hex {V.name(pool['option43'], 'Option 43')}")
             s.blank()
+
+    excluded_ports = [p for p in (c.get("excluded_ports") or []) if p]
+    if excluded_ports:
+        acl = V.name(c.get("exclude_acl_name") or "ACL-NO-DHCP", "نام ACL استثنای DHCP")
+        s.comment("=== پورت‌های مستثنی از DHCP ===")
+        s.comment("درخواست DHCP از این پورت‌ها مسدود و نرخ آن صفر می‌شود")
+        s.add(f"no ip access-list extended {acl}",
+              f"ip access-list extended {acl}",
+              " remark === مسدودسازی DHCP روی پورت‌های با آدرس ثابت ===",
+              " deny   udp any eq bootpc any eq bootps log-input",
+              " deny   udp any eq bootps any eq bootpc log-input",
+              " permit ip any any")
+        for ifname in excluded_ports:
+            s.add(f"interface {V.interface_name(ifname)}",
+                  f" ip access-group {acl} in")
+            if (c.get("snooping") or {}).get("enabled", True):
+                s.add(" ip dhcp snooping limit rate 0")
+        s.blank()
 
     relay = c.get("relay") or {}
     if relay.get("enabled") and relay.get("helpers"):
@@ -1000,7 +1024,7 @@ def _gen_ibns2(s: Section, intent: dict) -> None:
     if dot1x.get("auth_fail_vlan"):
         s.add("  30 class CM-DOT1X-FAILED do-until-failure",
               "   10 terminate dot1x",
-              f"   20 activate service-template AUTH-FAIL-ACCESS",
+              "   20 activate service-template AUTH-FAIL-ACCESS",
               "   30 authentication-restart 60")
     s.add(" event agent-found match-all",
           "  10 class always do-until-failure",
@@ -1172,6 +1196,109 @@ def gen_zero_trust(intent: dict) -> Section:
     return s
 
 
+# ================================================ بخش: دسترسی از خارج شبکه
+def gen_external_access(intent: dict) -> Section:
+    """فهرست آدرس‌های مجاز برای ورود از خارج از شبکه‌های این سوئیچ."""
+    s = Section("external_access", "دسترسی از خارج از شبکه")
+    c = intent.get("external_access") or {}
+    if not c.get("enabled"):
+        s.comment("کنترل دسترسی از خارج غیرفعال است.")
+        return s
+
+    acl = V.name(c.get("acl_name") or "ACL-EXTERNAL-IN", "نام ACL دسترسی خارجی")
+    sources = [src for src in (c.get("sources") or [])
+               if src.get("cidr") and src.get("enabled", True)]
+    if not sources:
+        s.warn("کنترل دسترسی خارجی فعال است اما هیچ آدرس مجازی تعریف نشده؛ "
+               "با رفتار پیش‌فرض «مسدود»، تمام ترافیک ورودی بسته می‌شود.")
+
+    s.comment("=== فهرست آدرس‌های مجاز از خارج از شبکه ===")
+    s.add(f"no ip access-list extended {acl}", f"ip access-list extended {acl}")
+    seq = 0
+
+    if c.get("allow_established", True):
+        seq += 10
+        s.add(f" {seq} remark پاسخ ارتباط‌هایی که از داخل آغاز شده‌اند",
+              f" {seq + 1} permit tcp any any established")
+    if c.get("allow_icmp_echo_reply", True):
+        seq += 10
+        s.add(f" {seq} permit icmp any any echo-reply",
+              f" {seq + 1} permit icmp any any unreachable",
+              f" {seq + 2} permit icmp any any time-exceeded")
+
+    for src in sources:
+        seq += 10
+        cidr = V.ipv4_or_cidr(src.get("cidr"), "آدرس مجاز خارجی")
+        desc = V.safe_text(src.get("description"), "توضیح", 80)
+        proto = V.choice(src.get("protocol", "ip"), "پروتکل",
+                         ["ip", "tcp", "udp", "icmp"], "ip")
+        action = V.choice(src.get("action", "permit"), "اقدام",
+                          ["permit", "deny"], "permit")
+        if "/" in cidr:
+            net, wc = _net_wildcard(cidr)
+            src_part = "any" if net == "0.0.0.0" and wc == "255.255.255.255" else f"{net} {wc}"
+        else:
+            src_part = f"host {cidr}"
+
+        dst = src.get("destination") or ""
+        if dst:
+            dst_cidr = V.ipv4_or_cidr(dst, "مقصد مجاز")
+            if "/" in dst_cidr:
+                dnet, dwc = _net_wildcard(dst_cidr)
+                dst_part = "any" if dnet == "0.0.0.0" and dwc == "255.255.255.255" else f"{dnet} {dwc}"
+            else:
+                dst_part = f"host {dst_cidr}"
+        else:
+            dst_part = "any"
+
+        port_part = ""
+        if proto in ("tcp", "udp") and src.get("port"):
+            raw_ports = str(src["port"]).replace(",", " ").split()
+            nums = [V.integer(p, "پورت مقصد", 1, 65535) for p in raw_ports[:8]]
+            if len(nums) == 1:
+                port_part = f" eq {nums[0]}"
+            elif nums:
+                port_part = " eq " + " ".join(str(n) for n in nums)
+
+        if desc:
+            s.add(f" {seq} remark {desc}")
+            seq += 1
+        s.add(f" {seq} {action} {proto} {src_part} {dst_part}{port_part}")
+
+    if V.choice(c.get("default_action", "deny"), "رفتار پیش‌فرض",
+                ["deny", "permit"], "deny") == "deny":
+        s.add(" deny   ip any any log-input" if c.get("log_denied", True)
+              else " deny   ip any any")
+    else:
+        s.add(" permit ip any any")
+        s.warn("رفتار پیش‌فرض روی «اجازه» است؛ این یعنی فهرست مجاز عملاً بی‌اثر می‌شود.")
+    s.blank()
+
+    apply_to = V.choice(c.get("apply_to", "uplink"), "محل اعمال",
+                        ["uplink", "svi", "both"], "uplink")
+    s.comment("=== اعمال روی مرز شبکه ===")
+    applied = False
+    if apply_to in ("uplink", "both"):
+        uplinks = [p["name"] for p in intent["interfaces"].get("list", [])
+                   if p.get("role") in ("uplink", "routed")]
+        for ifname in uplinks:
+            s.add(f"interface {V.interface_name(ifname)}",
+                  f" ip access-group {acl} in")
+            applied = True
+        if not uplinks:
+            s.warn("هیچ پورت آپلینک یا لایه ۳ یافت نشد؛ ACL روی اینترفیسی اعمال نشد.")
+    if apply_to in ("svi", "both"):
+        vlans = V.vlan_list(c.get("svi_vlans") or [])
+        for vid in vlans:
+            s.add(f"interface Vlan{vid}", f" ip access-group {acl} in")
+            applied = True
+        if not vlans:
+            s.warn("هیچ VLANی برای اعمال ACL انتخاب نشده است.")
+    if not applied:
+        s.comment("ACL ساخته شد اما روی هیچ اینترفیسی اعمال نشد")
+    return s
+
+
 # ============================================================ بخش: مسیریابی
 def gen_routing(intent: dict) -> Section:
     s = Section("routing", "مسیریابی لایه ۳ و ACL")
@@ -1213,7 +1340,7 @@ def gen_routing(intent: dict) -> Section:
                 s.add(f" network {n} {wc} area {area}")
         auth = ospf.get("auth") or {}
         if auth.get("enabled", True):
-            s.add(" area {} authentication message-digest".format(area))
+            s.add(f" area {area} authentication message-digest")
             key = V.secret(auth.get("key"), "کلید OSPF", min_len=8)
             kid = V.integer(auth.get("key_id", 1), "شناسه کلید", 1, 255, 1)
             if key:
@@ -1304,7 +1431,7 @@ def gen_monitoring(intent: dict) -> Section:
               " collect interface input", " collect interface output",
               " collect counter bytes long", " collect counter packets long",
               " collect timestamp absolute first", " collect timestamp absolute last",
-              f"flow exporter FE-COLLECTOR",
+              "flow exporter FE-COLLECTOR",
               f" destination {col}", f" transport udp {port}",
               " export-protocol netflow-v9", " template data timeout 60",
               "flow monitor FM-IPV4",
@@ -1343,8 +1470,8 @@ def gen_qos(intent: dict) -> Section:
           " class class-default", "  bandwidth remaining percent 90")
     for ifname in c.get("voice_ports", []):
         s.add(f"interface {V.interface_name(ifname)}",
-              f" auto qos voip cisco-phone" if c.get("auto_qos", True) else None,
-              f" trust device cisco-phone" if trust != "none" else None,
+              " auto qos voip cisco-phone" if c.get("auto_qos", True) else None,
+              " trust device cisco-phone" if trust != "none" else None,
               f" service-policy output {V.name(c.get('policy_name', 'QOS-VOICE'), 'نام Policy')}")
     return s
 
@@ -1361,6 +1488,7 @@ GENERATORS = {
     "security": gen_security,
     "aaa": gen_aaa,
     "zero_trust": gen_zero_trust,
+    "external_access": gen_external_access,
     "routing": gen_routing,
     "monitoring": gen_monitoring,
     "qos": gen_qos,
@@ -1369,7 +1497,7 @@ GENERATORS = {
 SECTION_ORDER = [
     "system", "management", "stp", "vlans", "security", "aaa",
     "dhcp", "routing", "zero_trust", "portchannels", "interfaces",
-    "monitoring", "qos",
+    "external_access", "monitoring", "qos",
 ]
 
 
@@ -1413,7 +1541,8 @@ def generate(intent: dict, sections: list[str] | None = None) -> dict[str, Any]:
     return {
         "sections": out_sections,
         "config": "\n".join(body),
-        "commands": [l for l in body if l and not l.startswith("!") and l != "end"],
+        "commands": [line for line in body
+                     if line and not line.startswith("!") and line != "end"],
         "warnings": warnings,
         "errors": errors,
     }
@@ -1437,8 +1566,8 @@ def diff_configs(old: str, new: str) -> list[dict[str, Any]]:
     """تفاضل خط‌به‌خط دو پیکربندی برای نمایش در رابط کاربری."""
     import difflib
 
-    old_lines = [l.rstrip() for l in (old or "").splitlines()]
-    new_lines = [l.rstrip() for l in (new or "").splitlines()]
+    old_lines = [line.rstrip() for line in (old or "").splitlines()]
+    new_lines = [line.rstrip() for line in (new or "").splitlines()]
     out: list[dict[str, Any]] = []
     matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
@@ -1464,7 +1593,8 @@ def delta_commands(current_config: str, desired_config: str) -> list[str]:
 
     بلوک‌های اینترفیس/ACL به‌صورت کامل بازارسال می‌شوند تا ترتیب حفظ شود.
     """
-    current = {l.strip() for l in (current_config or "").splitlines() if l.strip()}
+    current = {line.strip() for line in (current_config or "").splitlines()
+               if line.strip()}
     out: list[str] = []
     in_block = False
     block_buffer: list[str] = []

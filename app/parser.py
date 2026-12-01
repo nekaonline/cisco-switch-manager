@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Any
 
@@ -18,7 +19,7 @@ _INDENT_RE = re.compile(r"^(\s*)(.*)$")
 class Block:
     """یک بلوک پیکربندی: خط سرآیند + خطوط فرزند."""
 
-    __slots__ = ("line", "children")
+    __slots__ = ("children", "line")
 
     def __init__(self, line: str):
         self.line = line
@@ -507,27 +508,25 @@ def _facts_to_intent(f: dict[str, Any]) -> dict[str, Any]:
 
     mgmt = intent["management"]
     mgmt["ssh"]["version"] = f.get("ssh_version") or 2
-    mgmt["ssh"]["enabled"] = any("ssh" in (l.get("transport_input") or "") for l in f.get("lines", []))
-    mgmt["telnet_enabled"] = any("telnet" in (l.get("transport_input") or "") or
-                                 (l.get("transport_input") == "all")
-                                 for l in f.get("lines", []))
+    mgmt["ssh"]["enabled"] = any("ssh" in (ln.get("transport_input") or "") for ln in f.get("lines", []))
+    mgmt["telnet_enabled"] = any("telnet" in (ln.get("transport_input") or "") or
+                                 (ln.get("transport_input") == "all")
+                                 for ln in f.get("lines", []))
     mgmt["ssh"]["strong_ciphers"] = f.get("ssh_strong_ciphers", False)
     mgmt["ssh"]["timeout"] = f.get("ssh_timeout") or 60
     mgmt["ssh"]["auth_retries"] = f.get("ssh_retries") or 3
-    vty = next((l for l in f.get("lines", []) if l["name"].startswith("line vty")), None)
+    vty = next((ln for ln in f.get("lines", []) if ln["name"].startswith("line vty")), None)
     if vty:
         mgmt["vty"]["exec_timeout"] = (vty["exec_timeout"] or 600) // 60
         mgmt["vty"]["acl_name"] = vty.get("access_class") or mgmt["vty"]["acl_name"]
-    con = next((l for l in f.get("lines", []) if l["name"].startswith("line con")), None)
+    con = next((ln for ln in f.get("lines", []) if ln["name"].startswith("line con")), None)
     if con and con.get("exec_timeout") is not None:
         mgmt["console"]["exec_timeout"] = con["exec_timeout"] // 60
 
     svi = next((i for i in f.get("interfaces", []) if i["name"].startswith("Vlan") and i["ip_address"]), None)
     if svi:
-        try:
+        with contextlib.suppress(ValueError):
             mgmt["mgmt_vlan"] = int(svi["name"].replace("Vlan", ""))
-        except ValueError:
-            pass
         mgmt["mgmt_ip"] = svi["ip_address"]
         mgmt["mgmt_mask"] = svi["ip_mask"] or "255.255.255.0"
         mgmt["mgmt_description"] = svi["description"] or "MANAGEMENT"

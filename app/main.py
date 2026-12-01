@@ -9,7 +9,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 
 from . import audit as audit_engine
-from . import auth, backup, db, device as dev, generator, parser, reports, scheduler
+from . import auth, backup, db, device as dev, generator, history, parser
+from . import portroles, reports, scheduler, telemetry
 from . import validators as V
 from .cryptobox import decrypt, encrypt
 from .schema import (
@@ -38,6 +39,7 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None
 @app.on_event("startup")
 def _startup() -> None:
     db.init_db()
+    portroles.seed_builtin()
     scheduler.start()
 
 
@@ -91,8 +93,10 @@ async def _device_handler(request: Request, exc: dev.DeviceError):
 async def body_json(request: Request) -> dict[str, Any]:
     try:
         data = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="بدنه درخواست باید JSON معتبر باشد.")
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="بدنه درخواست باید JSON معتبر باشد.") from exc
     if not isinstance(data, dict):
         raise HTTPException(status_code=400, detail="ساختار درخواست نامعتبر است.")
     return data
@@ -107,8 +111,9 @@ def guard(request: Request, minimum: str = "viewer", csrf: bool = False) -> dict
 
 def log(user: dict, request: Request, action: str, target: str = "",
         detail: str = "", severity: str = "info") -> None:
-    db.log_action(user.get("username", "-"), auth.client_ip(request),
-                  action, target, detail, severity)
+    ip = auth.client_ip(request)
+    db.log_action(user.get("username", "-"), ip, action, target, detail,
+                  severity, auth.client_mac(ip))
 
 
 def get_device(device_id: int) -> dict[str, Any]:
@@ -135,13 +140,23 @@ def load_intent(device_id: int) -> dict[str, Any]:
         return new_intent()
 
 
-def save_intent(device_id: int, intent: dict, username: str) -> None:
+def save_intent(device_id: int, intent: dict, username: str,
+                sections: list[str] | None = None, track: bool = True) -> int | None:
+    """ذخیره مدل نیت و ثبت تفاوت آن در تاریخچه ویرایش."""
+    before = load_intent(device_id) if track else None
     db.execute(
         "INSERT INTO intents(device_id, payload, updated_at, updated_by) VALUES(?,?,?,?) "
         "ON CONFLICT(device_id) DO UPDATE SET payload=excluded.payload, "
         "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
         (device_id, json.dumps(intent, ensure_ascii=False), db.now(), username),
     )
+    if not track:
+        return None
+    keys = sections or [k for k in intent if k not in ("meta",)]
+    entry_id = history.record(device_id, before, intent, keys, username)
+    if entry_id:
+        history.prune(device_id, db.get_setting("history_retention", 200))
+    return entry_id
 
 
 def _safe_hostname(raw: str, fallback: str = "SW-01") -> str:
@@ -176,6 +191,26 @@ def store_snapshot(device_id: int, raw: str, source: str, username: str,
                                    label, kind, pinned)
     backup.enforce_retention(device_id, db.get_setting("snapshot_retention", 50))
     return snap_id, parsed
+
+
+def record_scan(device_id: int, snapshot_id: int | None, facts: dict[str, Any],
+                username: str, update_device: bool = True) -> tuple[int, dict[str, Any]]:
+    """اجرای اسکن امنیتی، ثبت نتیجه و به‌روزرسانی امتیاز دستگاه.
+
+    این مسیر از چند نقطه (بازخوانی، بارگذاری، اعمال، بازگردانی) فراخوانی می‌شود
+    و در یک تابع متمرکز شده تا رفتار همه‌جا یکسان بماند.
+    """
+    scan = audit_engine.run_scan(facts)
+    scan_id = db.execute(
+        "INSERT INTO scans(device_id, snapshot_id, score, grade, counts, findings, "
+        "created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
+        (device_id, snapshot_id, scan["score"], scan["grade"],
+         json.dumps(scan["counts"]), json.dumps(scan["findings"], ensure_ascii=False),
+         db.now(), username))
+    if update_device:
+        db.execute("UPDATE devices SET risk_score=?, last_sync=? WHERE id=?",
+                   (scan["score"], db.now(), device_id))
+    return scan_id, scan
 
 
 def get_snapshot(snapshot_id: int) -> dict[str, Any]:
@@ -229,10 +264,11 @@ async def api_setup(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=msg)
     full_name = V.safe_text(data.get("full_name"), "نام کامل", 80)
     user_id = auth.create_user(username, password, full_name, "admin")
-    token, csrf = auth.create_session(user_id, auth.client_ip(request),
-                                      request.headers.get("user-agent", ""))
-    db.log_action(username, auth.client_ip(request), "راه‌اندازی اولیه سامانه",
-                  username, "ایجاد حساب مدیر", "info")
+    fp = auth.client_fingerprint(request)
+    token, csrf = auth.create_session(user_id, fp["ip"], fp["user_agent"])
+    auth.record_attempt(username, True, fp, "راه‌اندازی اولیه")
+    db.log_action(username, fp["ip"], "راه‌اندازی اولیه سامانه",
+                  username, "ایجاد حساب مدیر", "info", fp["mac"])
     response = JSONResponse({"ok": True, "user": {"username": username,
                                                   "role": "admin", "csrf": csrf}})
     _set_cookie(response, token)
@@ -250,21 +286,26 @@ async def api_login(request: Request):
     data = await body_json(request)
     username = str(data.get("username") or "")[:64]
     password = str(data.get("password") or "")
-    ip = auth.client_ip(request)
+    fp = auth.client_fingerprint(request)
+    ip = fp["ip"]
 
     locked = auth.is_locked(ip, username)
     if locked:
+        auth.record_attempt(username, False, fp, "حساب/آدرس موقتاً مسدود است")
         raise HTTPException(status_code=429,
                             detail=f"به دلیل تلاش‌های ناموفق، ورود تا {locked // 60 + 1} دقیقه دیگر مسدود است.")
 
     user = auth.authenticate(username, password)
-    auth.record_attempt(username, ip, bool(user))
+    auth.record_attempt(username, bool(user), fp,
+                        "" if user else "نام کاربری یا گذرواژه نادرست")
     if not user:
-        db.log_action(username, ip, "ورود ناموفق", username, "", "warning")
+        db.log_action(username, ip, "ورود ناموفق", username,
+                      f"عامل کاربری: {fp['user_agent'][:80]}", "warning", fp["mac"])
         raise HTTPException(status_code=401, detail="نام کاربری یا گذرواژه نادرست است.")
 
-    token, csrf = auth.create_session(user["id"], ip, request.headers.get("user-agent", ""))
-    db.log_action(username, ip, "ورود موفق", username, "", "info")
+    token, csrf = auth.create_session(user["id"], ip, fp["user_agent"])
+    db.log_action(username, ip, "ورود موفق", username,
+                  f"عامل کاربری: {fp['user_agent'][:80]}", "info", fp["mac"])
     response = JSONResponse({"ok": True, "user": {"username": user["username"],
                                                   "full_name": user["full_name"],
                                                   "role": user["role"], "csrf": csrf}})
@@ -419,17 +460,11 @@ def api_device_pull(device_id: int, request: Request) -> dict[str, Any]:
     snap_id, parsed = store_snapshot(device_id, raw, "ssh", user["username"],
                                      "بازخوانی از دستگاه")
     save_intent(device_id, parsed["intent"], user["username"])
-    scan = audit_engine.run_scan(parsed["facts"])
-    scan_id = db.execute(
-        "INSERT INTO scans(device_id, snapshot_id, score, grade, counts, findings, "
-        "created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
-        (device_id, snap_id, scan["score"], scan["grade"],
-         json.dumps(scan["counts"]), json.dumps(scan["findings"], ensure_ascii=False),
-         db.now(), user["username"]))
-    db.execute("UPDATE devices SET last_sync=?, last_status='online', risk_score=?, "
-               "model=?, ios_version=?, serial=? WHERE id=?",
-               (db.now(), scan["score"], facts_hw.get("model", ""),
-                facts_hw.get("version", ""), facts_hw.get("serial", ""), device_id))
+    scan_id, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
+    db.execute("UPDATE devices SET last_status='online', model=?, ios_version=?, "
+               "serial=? WHERE id=?",
+               (facts_hw.get("model", ""), facts_hw.get("version", ""),
+                facts_hw.get("serial", ""), device_id))
     log(user, request, "بازخوانی پیکربندی از دستگاه", row["name"],
         f"{len(raw.splitlines())} خط دریافت شد؛ امتیاز امنیتی: {scan['score']}")
     return {"ok": True, "snapshot_id": snap_id, "scan_id": scan_id,
@@ -451,15 +486,7 @@ async def api_device_import(device_id: int, request: Request) -> dict[str, Any]:
     snap_id, parsed = store_snapshot(device_id, raw, "paste", user["username"],
                                      V.safe_text(data.get("label"), "برچسب", 80) or "بارگذاری دستی")
     save_intent(device_id, parsed["intent"], user["username"])
-    scan = audit_engine.run_scan(parsed["facts"])
-    db.execute("INSERT INTO scans(device_id, snapshot_id, score, grade, counts, findings, "
-               "created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
-               (device_id, snap_id, scan["score"], scan["grade"],
-                json.dumps(scan["counts"]),
-                json.dumps(scan["findings"], ensure_ascii=False),
-                db.now(), user["username"]))
-    db.execute("UPDATE devices SET risk_score=?, last_sync=? WHERE id=?",
-               (scan["score"], db.now(), device_id))
+    _, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
     log(user, request, "بارگذاری پیکربندی", row["name"], f"{len(raw.splitlines())} خط")
     return {"ok": True, "snapshot_id": snap_id, "scan": scan,
             "intent": parsed["intent"], "facts": parsed["facts"]}
@@ -475,12 +502,7 @@ async def api_device_upload(device_id: int, request: Request, file: UploadFile) 
     snap_id, parsed = store_snapshot(device_id, content, "upload", user["username"],
                                      (file.filename or "upload")[:80])
     save_intent(device_id, parsed["intent"], user["username"])
-    scan = audit_engine.run_scan(parsed["facts"])
-    db.execute("INSERT INTO scans(device_id, snapshot_id, score, grade, counts, findings, "
-               "created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
-               (device_id, snap_id, scan["score"], scan["grade"],
-                json.dumps(scan["counts"]),
-                json.dumps(scan["findings"], ensure_ascii=False), db.now(), user["username"]))
+    _, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
     log(user, request, "بارگذاری فایل پیکربندی", row["name"], file.filename or "")
     return {"ok": True, "snapshot_id": snap_id, "scan": scan, "intent": parsed["intent"]}
 
@@ -717,12 +739,7 @@ async def api_apply(device_id: int, request: Request) -> dict[str, Any]:
         after = sess.running_config()
     snap_id, parsed = store_snapshot(device_id, after, "post-apply", user["username"],
                                      "پس از اعمال")
-    scan = audit_engine.run_scan(parsed["facts"])
-    db.execute("INSERT INTO scans(device_id, snapshot_id, score, grade, counts, findings, "
-               "created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
-               (device_id, snap_id, scan["score"], scan["grade"],
-                json.dumps(scan["counts"]),
-                json.dumps(scan["findings"], ensure_ascii=False), db.now(), user["username"]))
+    _, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
     status = "failed" if outcome.get("errors") else "ok"
     db.execute("INSERT INTO changes(device_id, commands, output, mode, status, "
                "created_at, created_by) VALUES(?,?,?,?,?,?,?)",
@@ -806,12 +823,12 @@ async def api_backup_now(device_id: int, request: Request) -> dict[str, Any]:
             db.execute("UPDATE snapshots SET pinned=1 WHERE id=?", (snap["id"],))
     removed = backup.enforce_retention(device_id, db.get_setting("snapshot_retention", 50))
 
-    scan = audit_engine.run_scan(result["parsed"]["facts"])
-    db.execute("UPDATE devices SET last_sync=?, last_status='online', risk_score=?, "
-               "model=?, ios_version=?, serial=? WHERE id=?",
-               (db.now(), scan["score"], result["facts"].get("model", ""),
-                result["facts"].get("version", ""), result["facts"].get("serial", ""),
-                device_id))
+    _, scan = record_scan(device_id, result["snapshots"][0]["id"],
+                          result["parsed"]["facts"], user["username"])
+    db.execute("UPDATE devices SET last_status='online', model=?, ios_version=?, "
+               "serial=? WHERE id=?",
+               (result["facts"].get("model", ""), result["facts"].get("version", ""),
+                result["facts"].get("serial", ""), device_id))
     log(user, request, "پشتیبان‌گیری از دستگاه", row["name"],
         f"{len(result['snapshots'])} نسخه ذخیره شد؛ {removed} نسخه قدیمی پاک شد")
     return {"ok": True, "snapshots": result["snapshots"], "removed": removed,
@@ -882,15 +899,8 @@ async def api_restore(snapshot_id: int, request: Request) -> dict[str, Any]:
     result = backup.restore(device, password, secret, row, user["username"],
                             mode=mode, safety_reload=safety, save=save)
 
-    scan = audit_engine.run_scan(result["parsed"]["facts"])
-    db.execute("INSERT INTO scans(device_id, snapshot_id, score, grade, counts, "
-               "findings, created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
-               (device["id"], result["post_snapshot_id"], scan["score"], scan["grade"],
-                json.dumps(scan["counts"]),
-                json.dumps(scan["findings"], ensure_ascii=False),
-                db.now(), user["username"]))
-    db.execute("UPDATE devices SET risk_score=?, last_sync=? WHERE id=?",
-               (scan["score"], db.now(), device["id"]))
+    _, scan = record_scan(device["id"], result["post_snapshot_id"],
+                          result["parsed"]["facts"], user["username"])
     log(user, request, "بازگردانی پیکربندی روی دستگاه", device["name"],
         f"نسخه #{snapshot_id} · حالت {mode} · {result['commands']} دستور · "
         f"نتیجه {'موفق' if result['ok'] else 'ناموفق'}",
@@ -1067,13 +1077,7 @@ async def api_scan(device_id: int, request: Request) -> dict[str, Any]:
         parsed = parser.parse_config(snap["raw_config"])
         snap_id = snap["id"]
 
-    scan = audit_engine.run_scan(parsed["facts"])
-    scan_id = db.execute(
-        "INSERT INTO scans(device_id, snapshot_id, score, grade, counts, findings, "
-        "created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
-        (device_id, snap_id, scan["score"], scan["grade"], json.dumps(scan["counts"]),
-         json.dumps(scan["findings"], ensure_ascii=False), db.now(), user["username"]))
-    db.execute("UPDATE devices SET risk_score=? WHERE id=?", (scan["score"], device_id))
+    scan_id, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
     log(user, request, "اجرای اسکن امنیتی", row["name"],
         f"امتیاز {scan['score']} / رتبه {scan['grade']} / {scan['total']} یافته")
     return {"ok": True, "scan_id": scan_id, **scan}
@@ -1229,6 +1233,22 @@ def api_dashboard(request: Request) -> dict[str, Any]:
             except json.JSONDecodeError:
                 pass
 
+    # VLANهای هر دستگاه از روی مدل نیت
+    vlan_map: dict[int, list[dict[str, Any]]] = {}
+    link_map: dict[int, dict[str, int]] = {}
+    for d in devices:
+        intent = load_intent(d["id"])
+        vlan_map[d["id"]] = [
+            {"id": v.get("id"), "name": v.get("name", ""), "type": v.get("type", "data")}
+            for v in (intent.get("vlans", {}).get("list") or [])
+            if v.get("id")
+        ]
+        row = db.query_one(
+            "SELECT COUNT(*) AS total, SUM(state='up') AS up FROM link_state "
+            "WHERE device_id=?", (d["id"],))
+        link_map[d["id"]] = {"total": (row["total"] if row else 0) or 0,
+                             "up": (row["up"] if row else 0) or 0}
+
     recent_changes = db.rows_to_list(db.query(
         "SELECT c.id, c.mode, c.status, c.created_at, c.created_by, d.name AS device "
         "FROM changes c LEFT JOIN devices d ON d.id=c.device_id "
@@ -1238,12 +1258,27 @@ def api_dashboard(request: Request) -> dict[str, Any]:
     trend = db.rows_to_list(db.query(
         "SELECT created_at, score FROM scans ORDER BY created_at DESC LIMIT 30"))
 
+    enriched = []
+    for d in devices:
+        item = public_device(d)
+        item["vlans"] = vlan_map.get(d["id"], [])
+        item["links"] = link_map.get(d["id"], {"total": 0, "up": 0})
+        enriched.append(item)
+
+    all_vlans: dict[int, dict[str, Any]] = {}
+    for vlans in vlan_map.values():
+        for v in vlans:
+            slot = all_vlans.setdefault(v["id"], {"id": v["id"], "name": v["name"],
+                                                  "devices": 0})
+            slot["devices"] += 1
+
     return {
         "devices_total": len(devices),
         "devices_online": sum(1 for d in devices if d.get("last_status") == "online"),
         "avg_score": avg,
         "severity_totals": severity_totals,
-        "devices": [public_device(d) for d in devices],
+        "devices": enriched,
+        "vlan_matrix": sorted(all_vlans.values(), key=lambda x: x["id"]),
         "recent_changes": recent_changes,
         "recent_audit": recent_audit,
         "trend": list(reversed(trend)),
@@ -1264,6 +1299,169 @@ def api_audit(request: Request, limit: int = 200, q: str = "") -> dict[str, Any]
     else:
         rows = db.query("SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?", (limit,))
     return {"items": db.rows_to_list(rows)}
+
+
+@app.get("/api/login-history")
+def api_login_history(request: Request, limit: int = 200,
+                      username: str = "") -> dict[str, Any]:
+    """سابقه ورود موفق و ناموفق به‌همراه آدرس IP، MAC و عامل کاربری."""
+    user = guard(request)
+    target = V.name(username, "نام کاربری", allow_empty=True)
+    # کاربر غیرمدیر فقط سابقه خودش را می‌بیند
+    if user["role"] != "admin":
+        target = user["username"]
+    items = auth.login_history(max(1, min(limit, 1000)), target)
+    total = len(items)
+    failed = sum(1 for i in items if not i["ok"])
+    return {
+        "items": items,
+        "total": total,
+        "failed": failed,
+        "succeeded": total - failed,
+        "unique_ips": len({i["ip"] for i in items if i["ip"]}),
+        "scope": "self" if user["role"] != "admin" else "all",
+        "mac_note": ("آدرس MAC تنها زمانی ثبت می‌شود که کاربر در همان شبکه محلی "
+                     "سرور باشد؛ در صورت عبور از مسیریاب یا پراکسی قابل دریافت نیست."),
+    }
+
+
+# ==================================================== نقش دستگاه روی پورت
+@app.get("/api/port-roles")
+def api_port_roles(request: Request) -> dict[str, Any]:
+    guard(request)
+    intents = []
+    for row in db.query("SELECT device_id FROM intents"):
+        intents.append(load_intent(row["device_id"]))
+    usage = portroles.usage_counts(intents)
+    items = portroles.list_roles()
+    for item in items:
+        item["usage"] = usage.get(item["key"], 0)
+    return {"items": items}
+
+
+@app.post("/api/port-roles")
+async def api_port_role_create(request: Request) -> dict[str, Any]:
+    user = guard(request, "admin", csrf=True)
+    data = await body_json(request)
+    new_id = portroles.create(data, user["username"])
+    log(user, request, "افزودن نقش دستگاه", str(data.get("key")),
+        V.safe_text(data.get("title"), "عنوان", 60))
+    return {"ok": True, "id": new_id}
+
+
+@app.put("/api/port-roles/{key}")
+async def api_port_role_update(key: str, request: Request) -> dict[str, Any]:
+    user = guard(request, "admin", csrf=True)
+    data = await body_json(request)
+    portroles.update(V.name(key, "شناسه نقش"), data)
+    log(user, request, "ویرایش نقش دستگاه", key)
+    return {"ok": True}
+
+
+@app.delete("/api/port-roles/{key}")
+def api_port_role_delete(key: str, request: Request) -> dict[str, Any]:
+    user = guard(request, "admin", csrf=True)
+    safe_key = V.name(key, "شناسه نقش")
+    portroles.delete(safe_key)
+    # پاک‌سازی ارجاع‌ها در پیکربندی دستگاه‌ها
+    cleaned = 0
+    for row in db.query("SELECT device_id FROM intents"):
+        intent = load_intent(row["device_id"])
+        touched = False
+        for port in intent["interfaces"].get("list", []):
+            if port.get("device_role") == safe_key:
+                port["device_role"] = ""
+                touched = True
+        if touched:
+            save_intent(row["device_id"], intent, user["username"],
+                        ["interfaces"], track=False)
+            cleaned += 1
+    log(user, request, "حذف نقش دستگاه", safe_key,
+        f"ارجاع در {cleaned} دستگاه پاک شد", "warning")
+    return {"ok": True, "cleaned_devices": cleaned}
+
+
+# ============================================ سابقه لینک و دستگاه‌های متصل
+@app.post("/api/devices/{device_id}/telemetry/collect")
+async def api_telemetry_collect(device_id: int, request: Request) -> dict[str, Any]:
+    """خواندن وضعیت پورت‌ها از دستگاه و ثبت تغییرات لینک."""
+    user = guard(request, "operator", csrf=True)
+    row = get_device(device_id)
+    if not row["host"]:
+        raise HTTPException(status_code=400, detail="این دستگاه آدرس شبکه ندارد.")
+    data = await body_json(request)
+    resolve = V.boolean(data.get("resolve_dns"), False)
+    password, secret = device_credentials(row)
+    result = telemetry.collect(row, password, secret, resolve)
+    db.execute("UPDATE devices SET last_status='online', last_sync=? WHERE id=?",
+               (db.now(), device_id))
+    log(user, request, "پایش وضعیت لینک‌ها", row["name"],
+        f"{result['ports']} پورت · {result['up']} فعال · {result['events']} تغییر")
+    return {"ok": True, **result}
+
+
+@app.get("/api/devices/{device_id}/telemetry")
+def api_telemetry(device_id: int, request: Request,
+                  interface: str = "", limit: int = 300) -> dict[str, Any]:
+    guard(request)
+    get_device(device_id)
+    iface = V.interface_name(interface) if interface else ""
+    limit = max(1, min(limit, 2000))
+    return {
+        "summary": telemetry.port_summary(device_id),
+        "events": telemetry.port_history(device_id, iface or None, limit),
+        "endpoints": telemetry.endpoint_list(device_id),
+    }
+
+
+@app.get("/api/devices/{device_id}/telemetry/export")
+def api_telemetry_export(device_id: int, request: Request):
+    """خروجی CSV از سابقه لینک‌ها و دستگاه‌های متصل."""
+    guard(request)
+    row = get_device(device_id)
+    content = reports.link_history_csv(telemetry.port_history(device_id, None, 5000))
+    name = _safe_hostname(row["name"], "device")
+    return PlainTextResponse(
+        content, media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="links-{name}.csv"'})
+
+
+# ============================================= تاریخچه ویرایش پیکربندی
+@app.get("/api/devices/{device_id}/history")
+def api_intent_history(device_id: int, request: Request,
+                       limit: int = 100) -> dict[str, Any]:
+    guard(request)
+    get_device(device_id)
+    return {"items": history.list_history(device_id, max(1, min(limit, 500)))}
+
+
+@app.get("/api/history/{entry_id}")
+def api_history_entry(entry_id: int, request: Request) -> dict[str, Any]:
+    guard(request)
+    entry = history.get_entry(entry_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="رکورد تاریخچه یافت نشد.")
+    return entry
+
+
+@app.post("/api/history/{entry_id}/revert")
+def api_history_revert(entry_id: int, request: Request) -> dict[str, Any]:
+    """بازگرداندن پیکربندی سامانه به وضعیت ثبت‌شده در این رکورد."""
+    user = guard(request, "operator", csrf=True)
+    entry = history.get_entry(entry_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="رکورد تاریخچه یافت نشد.")
+    device = get_device(entry["device_id"])
+    intent = normalize(entry["payload"])
+    result = generator.generate(intent)
+    if result["errors"]:
+        first = result["errors"][0]
+        raise HTTPException(status_code=400,
+                            detail=f"{first['field']}: {first['message']}")
+    save_intent(entry["device_id"], intent, user["username"])
+    log(user, request, "بازگرداندن ویرایش پیکربندی", device["name"],
+        f"رکورد #{entry_id} — {entry['summary']}", "warning")
+    return {"ok": True, "intent": intent}
 
 
 # ================================================================= کاربران
@@ -1344,6 +1542,10 @@ SETTING_KEYS = {
     "auto_backup_enabled": False,
     "auto_backup_hours": 24,
     "backup_include_startup": True,
+    # سابقه ویرایش و پایش لینک
+    "history_retention": 200,
+    "link_history_days": 180,
+    "telemetry_resolve_dns": False,
 }
 
 

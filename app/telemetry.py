@@ -1,0 +1,320 @@
+"""جمع‌آوری سابقه بالا/پایین شدن لینک و شناسایی دستگاه متصل به هر پورت.
+
+منابع شناسایی به‌ترتیب اعتبار:
+1. `show ip dhcp snooping binding` → MAC + IP + VLAN (معتبرترین)
+2. `show ip device tracking all`   → MAC + IP (روی IOS-XE)
+3. `show arp` روی SVI              → MAC + IP
+4. `show mac address-table`        → MAC + VLAN (بدون IP)
+5. `show cdp/lldp neighbors detail`→ نام دستگاه (برای تلفن، AP و سوئیچ)
+
+نام رایانه کاربر عادی روی سوئیچ در دسترس نیست؛ فقط اگر دستگاه از LLDP/CDP
+پشتیبانی کند یا نام از DNS معکوس به‌دست آید ثبت می‌شود.
+"""
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+from typing import Any
+
+from . import db
+from . import device as dev
+from . import validators as V
+
+MAC_RE = re.compile(r"\b([0-9a-fA-F]{4}\.[0-9a-fA-F]{4}\.[0-9a-fA-F]{4})\b")
+IPV4_RE = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
+
+# پیشوند OUI چند سازنده پرکاربرد برای تشخیص نوع دستگاه
+OUI_VENDORS = {
+    "0000.0c": "Cisco", "0001.42": "Cisco", "0023.04": "Cisco",
+    "00e0.4c": "Realtek", "0050.56": "VMware", "000c.29": "VMware",
+    "0003.ff": "Microsoft", "001d.d8": "Microsoft",
+    "b827.eb": "Raspberry Pi", "dca6.32": "Raspberry Pi",
+    "0004.f2": "Polycom", "0060.b9": "NEC", "001b.54": "Cisco",
+    "00d0.2b": "Jungo", "0090.7f": "WatchGuard",
+    "0019.b9": "Dell", "00a0.c9": "Intel", "001e.c9": "Dell",
+    "3c2a.f4": "Brother", "0080.77": "Brother", "0000.48": "Epson",
+    "0021.b7": "Lexmark", "0000.aa": "Xerox", "0004.00": "Lexmark",
+    "00bb.c1": "Canon", "0022.19": "Dell", "e4e7.49": "Dell",
+    "0017.08": "HP", "0019.bb": "HP", "3464.a9": "HP",
+    "0007.4d": "Zebra", "0015.70": "Zebra",
+    "001c.42": "Parallels", "5254.00": "QEMU/KVM",
+    "0011.32": "Synology", "0008.9b": "ICP Electronics",
+    "00c0.b7": "American Power Conversion",
+}
+
+
+def vendor_of(mac: str) -> str:
+    key = (mac or "").lower()[:7]
+    return OUI_VENDORS.get(key, "")
+
+
+def normalize_mac(raw: str) -> str:
+    try:
+        return V.mac_address(raw)
+    except V.ValidationError:
+        return ""
+
+
+# ------------------------------------------------- تحلیل خروجی‌های دستگاه
+def parse_dhcp_snooping_binding(text: str) -> list[dict[str, str]]:
+    """MacAddress IpAddress Lease(sec) Type VLAN Interface"""
+    out = []
+    for line in (text or "").splitlines():
+        m = re.match(
+            r"^\s*([0-9A-Fa-f:.]{12,17})\s+(\d{1,3}(?:\.\d{1,3}){3})\s+\S+\s+\S+\s+"
+            r"(\d+)\s+(\S+)", line)
+        if m:
+            mac = normalize_mac(m.group(1))
+            if mac:
+                out.append({"mac": mac, "ip": m.group(2), "vlan": m.group(3),
+                            "interface": m.group(4), "source": "dhcp-snooping"})
+    return out
+
+
+def parse_device_tracking(text: str) -> list[dict[str, str]]:
+    """خروجی `show ip device tracking all` یا `show device-tracking database`."""
+    out = []
+    for line in (text or "").splitlines():
+        m = re.match(
+            r"^\s*(?:\S+\s+)?(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9A-Fa-f:.]{12,17})\s+"
+            r"(\S+)\s+(\d+)", line)
+        if m:
+            mac = normalize_mac(m.group(2))
+            if mac:
+                out.append({"ip": m.group(1), "mac": mac,
+                            "interface": m.group(3), "vlan": m.group(4),
+                            "source": "device-tracking"})
+    return out
+
+
+def parse_arp(text: str) -> list[dict[str, str]]:
+    """`show ip arp` → Protocol Address Age Hardware Addr Type Interface"""
+    out = []
+    for line in (text or "").splitlines():
+        m = re.match(
+            r"^Internet\s+(\d{1,3}(?:\.\d{1,3}){3})\s+\S+\s+([0-9A-Fa-f.]{14})\s+\S+\s+(\S+)",
+            line.strip())
+        if m:
+            mac = normalize_mac(m.group(2))
+            if mac:
+                out.append({"ip": m.group(1), "mac": mac,
+                            "interface": m.group(3), "source": "arp"})
+    return out
+
+
+def build_endpoint_index(device_outputs: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """ترکیب همه منابع و ساخت نقشه «اینترفیس → مشخصات دستگاه متصل»."""
+    from .parser import parse_mac_table
+    from .device import parse_cdp_neighbors
+
+    by_mac: dict[str, dict[str, Any]] = {}
+    by_iface: dict[str, dict[str, Any]] = {}
+
+    def merge(entry: dict[str, Any]) -> None:
+        mac = entry.get("mac") or ""
+        if not mac:
+            return
+        slot = by_mac.setdefault(mac, {"mac": mac, "vendor": vendor_of(mac)})
+        for field in ("ip", "vlan", "interface", "hostname", "source"):
+            if entry.get(field) and not slot.get(field):
+                slot[field] = entry[field]
+
+    # ترتیب اهمیت: اول منابع دقیق‌تر
+    for entry in parse_dhcp_snooping_binding(device_outputs.get("dhcp_binding", "")):
+        merge(entry)
+    for entry in parse_device_tracking(device_outputs.get("device_tracking", "")):
+        merge(entry)
+    for entry in parse_arp(device_outputs.get("arp", "")):
+        merge(entry)
+    for row in parse_mac_table(device_outputs.get("mac_table", "")):
+        mac = normalize_mac(row.get("mac", ""))
+        if mac:
+            merge({"mac": mac, "vlan": row.get("vlan"), "interface": row.get("port"),
+                   "source": "mac-table"})
+
+    # نام دستگاه از CDP/LLDP
+    for n in parse_cdp_neighbors(device_outputs.get("cdp", "")):
+        iface = V.expand_interface_abbrev(n.get("local_port", ""))
+        if not iface:
+            continue
+        slot = by_iface.setdefault(iface, {})
+        slot.setdefault("hostname", n.get("device", ""))
+        if n.get("ip"):
+            slot.setdefault("ip", n["ip"])
+        if n.get("platform"):
+            slot.setdefault("vendor", n["platform"][:40])
+
+    for entry in by_mac.values():
+        iface = V.expand_interface_abbrev(entry.get("interface", ""))
+        if not iface:
+            continue
+        slot = by_iface.setdefault(iface, {})
+        for field in ("mac", "ip", "vlan", "vendor", "source"):
+            if entry.get(field) and not slot.get(field):
+                slot[field] = entry[field]
+    return by_iface
+
+
+def reverse_dns(ip: str, timeout: float = 0.4) -> str:
+    """تلاش برای یافتن نام میزبان از DNS معکوس (در صورت در دسترس بودن)."""
+    if not ip:
+        return ""
+    try:
+        ipaddress.IPv4Address(ip)
+    except ValueError:
+        return ""
+    old = socket.getdefaulttimeout()
+    try:
+        socket.setdefaulttimeout(timeout)
+        return socket.gethostbyaddr(ip)[0][:80]
+    except Exception:
+        return ""
+    finally:
+        socket.setdefaulttimeout(old)
+
+
+# ------------------------------------------------------------- جمع‌آوری
+SHOW_COMMANDS = {
+    "status": "show interfaces status",
+    "mac_table": "show mac address-table",
+    "dhcp_binding": "show ip dhcp snooping binding",
+    "device_tracking": "show device-tracking database",
+    "arp": "show ip arp",
+    "cdp": "show cdp neighbors detail",
+}
+
+
+def collect(device_row: dict[str, Any], password: str, secret: str,
+            resolve_dns: bool = False) -> dict[str, Any]:
+    """اتصال به دستگاه، خواندن وضعیت پورت‌ها و ثبت تغییرات لینک."""
+    outputs: dict[str, str] = {}
+    with dev.SwitchSession(device_row, password, secret) as sess:
+        for key, cmd in SHOW_COMMANDS.items():
+            try:
+                outputs[key] = sess.send(cmd, read_timeout=120)
+            except dev.DeviceError:
+                outputs[key] = ""
+    return ingest(device_row["id"], outputs, resolve_dns)
+
+
+def ingest(device_id: int, outputs: dict[str, str],
+           resolve_dns: bool = False) -> dict[str, Any]:
+    """پردازش خروجی‌ها، به‌روزرسانی شناسنامه و ثبت رویدادهای لینک."""
+    from .parser import parse_interface_status
+
+    rows = parse_interface_status(outputs.get("status", ""))
+    endpoints = build_endpoint_index(outputs)
+    now = db.now()
+
+    previous = {r["interface"]: dict(r) for r in
+                db.query("SELECT * FROM link_state WHERE device_id=?", (device_id,))}
+
+    events = 0
+    seen_now = 0
+    for row in rows:
+        iface = V.expand_interface_abbrev(row["port"])
+        state = "up" if row["status"] == "connected" else (
+            "err-disabled" if row["status"] == "err-disabled" else "down")
+        info = endpoints.get(iface, {})
+        if state == "up" and info.get("mac"):
+            seen_now += 1
+            _upsert_endpoint(device_id, iface, info, now, resolve_dns)
+
+        prev = previous.get(iface)
+        changed = prev is None or prev["state"] != state
+        if changed:
+            events += 1
+            db.execute(
+                "INSERT INTO link_events(device_id, interface, state, vlan, speed, "
+                "duplex, mac, ip, hostname, vendor, note, ts) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (device_id, iface, state, row.get("vlan", ""), row.get("speed", ""),
+                 row.get("duplex", ""), info.get("mac", ""), info.get("ip", ""),
+                 info.get("hostname", ""), info.get("vendor", ""),
+                 row.get("name", "")[:120], now))
+        last_up = now if state == "up" else (prev or {}).get("last_up", 0) or 0
+        last_down = now if state != "up" else (prev or {}).get("last_down", 0) or 0
+        since = now if changed else (prev or {}).get("since", now)
+        db.execute(
+            "INSERT INTO link_state(device_id, interface, state, since, last_up, "
+            "last_down, updated_at) VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(device_id, interface) DO UPDATE SET state=excluded.state, "
+            "since=excluded.since, last_up=excluded.last_up, "
+            "last_down=excluded.last_down, updated_at=excluded.updated_at",
+            (device_id, iface, state, since, last_up, last_down, now))
+
+    return {"ports": len(rows), "events": events, "endpoints": seen_now,
+            "up": sum(1 for r in rows if r["status"] == "connected")}
+
+
+def _upsert_endpoint(device_id: int, iface: str, info: dict[str, Any],
+                     now: int, resolve_dns: bool) -> None:
+    mac = info.get("mac", "")
+    hostname = info.get("hostname", "")
+    if not hostname and resolve_dns and info.get("ip"):
+        hostname = reverse_dns(info["ip"])
+    existing = db.query_one(
+        "SELECT id, hostname FROM endpoints WHERE device_id=? AND interface=? AND mac=?",
+        (device_id, iface, mac))
+    if existing:
+        db.execute(
+            "UPDATE endpoints SET ip=COALESCE(NULLIF(?, ''), ip), "
+            "hostname=COALESCE(NULLIF(?, ''), hostname), "
+            "vendor=COALESCE(NULLIF(?, ''), vendor), "
+            "vlan=COALESCE(NULLIF(?, ''), vlan), source=?, last_seen=?, "
+            "seen_count=seen_count+1 WHERE id=?",
+            (info.get("ip", ""), hostname, info.get("vendor", ""),
+             str(info.get("vlan", "")), info.get("source", ""), now, existing["id"]))
+    else:
+        db.execute(
+            "INSERT INTO endpoints(device_id, interface, mac, ip, hostname, vendor, "
+            "vlan, source, first_seen, last_seen, seen_count) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,1)",
+            (device_id, iface, mac, info.get("ip", ""), hostname,
+             info.get("vendor", ""), str(info.get("vlan", "")),
+             info.get("source", ""), now, now))
+
+
+# ------------------------------------------------------------- گزارش‌گیری
+def port_history(device_id: int, interface: str | None = None,
+                 limit: int = 300) -> list[dict[str, Any]]:
+    if interface:
+        rows = db.query(
+            "SELECT * FROM link_events WHERE device_id=? AND interface=? "
+            "ORDER BY ts DESC, id DESC LIMIT ?", (device_id, interface, limit))
+    else:
+        rows = db.query(
+            "SELECT * FROM link_events WHERE device_id=? ORDER BY ts DESC, id DESC "
+            "LIMIT ?", (device_id, limit))
+    return db.rows_to_list(rows)
+
+
+def port_summary(device_id: int) -> list[dict[str, Any]]:
+    """وضعیت فعلی هر پورت + آخرین زمان بالا بودن + دستگاه متصل."""
+    rows = db.query(
+        "SELECT ls.interface, ls.state, ls.since, ls.last_up, ls.last_down, "
+        "       e.mac, e.ip, e.hostname, e.vendor, e.vlan, e.source, e.last_seen, "
+        "       e.first_seen, e.seen_count "
+        "FROM link_state ls "
+        "LEFT JOIN endpoints e ON e.device_id = ls.device_id "
+        "     AND e.interface = ls.interface "
+        "     AND e.last_seen = (SELECT MAX(last_seen) FROM endpoints e2 "
+        "                        WHERE e2.device_id = ls.device_id "
+        "                          AND e2.interface = ls.interface) "
+        "WHERE ls.device_id=? ORDER BY ls.interface", (device_id,))
+    return db.rows_to_list(rows)
+
+
+def endpoint_list(device_id: int, limit: int = 1000) -> list[dict[str, Any]]:
+    rows = db.query(
+        "SELECT * FROM endpoints WHERE device_id=? ORDER BY last_seen DESC LIMIT ?",
+        (device_id, limit))
+    return db.rows_to_list(rows)
+
+
+def prune(days: int = 180) -> int:
+    cutoff = db.now() - days * 86400
+    before = db.query_one("SELECT COUNT(*) c FROM link_events WHERE ts < ?", (cutoff,))
+    db.execute("DELETE FROM link_events WHERE ts < ?", (cutoff,))
+    return before["c"] if before else 0

@@ -388,5 +388,56 @@ def findings_csv(findings: list[dict]) -> str:
     return buf.getvalue()
 
 
+def link_history_csv(events: list[dict]) -> str:
+    buf = io.StringIO()
+    buf.write("﻿")
+    writer = csv.writer(buf)
+    writer.writerow(["زمان", "پورت", "وضعیت", "VLAN", "سرعت", "Duplex",
+                     "آدرس MAC", "آدرس IP", "نام دستگاه", "سازنده", "توضیح پورت"])
+    state_fa = {"up": "بالا", "down": "پایین", "err-disabled": "Err-Disabled"}
+    for e in events:
+        writer.writerow([
+            jalali_datetime(e.get("ts")), e.get("interface", ""),
+            state_fa.get(e.get("state"), e.get("state", "")),
+            e.get("vlan", ""), e.get("speed", ""), e.get("duplex", ""),
+            e.get("mac", ""), e.get("ip", ""), e.get("hostname", ""),
+            e.get("vendor", ""), e.get("note", ""),
+        ])
+    return buf.getvalue()
+
+
+def endpoints_csv(endpoints: list[dict]) -> str:
+    buf = io.StringIO()
+    buf.write("﻿")
+    writer = csv.writer(buf)
+    writer.writerow(["پورت", "آدرس MAC", "آدرس IP", "نام دستگاه", "سازنده",
+                     "VLAN", "منبع شناسایی", "نخستین مشاهده", "آخرین مشاهده",
+                     "تعداد مشاهده"])
+    for e in endpoints:
+        writer.writerow([
+            e.get("interface", ""), e.get("mac", ""), e.get("ip", ""),
+            e.get("hostname", ""), e.get("vendor", ""), e.get("vlan", ""),
+            e.get("source", ""), jalali_datetime(e.get("first_seen")),
+            jalali_datetime(e.get("last_seen")), e.get("seen_count", 0),
+        ])
+    return buf.getvalue()
+
+
+def login_history_csv(items: list[dict]) -> str:
+    buf = io.StringIO()
+    buf.write("﻿")
+    writer = csv.writer(buf)
+    writer.writerow(["زمان", "نام کاربری", "نتیجه", "آدرس IP", "آدرس MAC",
+                     "دلیل", "عامل کاربری"])
+    for i in items:
+        writer.writerow([
+            jalali_datetime(i.get("ts")), i.get("username", ""),
+            "موفق" if i.get("ok") else "ناموفق", i.get("ip", ""),
+            i.get("mac", "") or "—", i.get("reason", ""),
+            (i.get("user_agent") or "")[:120],
+        ])
+    return buf.getvalue()
+
+
 def json_export(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)

@@ -180,39 +180,79 @@ const ROLE_COLOR = {
   uplink: '#8b5cf6', routed: '#f59e0b', unused: '#64748b',
 };
 
-const PortsUI = { selected: new Set(), filter: '', roleFilter: '' };
+const PortsUI = { selected: new Set(), filter: '', roleFilter: '', deviceRoleFilter: '', colorBy: 'device' };
+
+/** نقش دستگاه (POS، رادیولوژی و…) از تنظیمات سامانه می‌آید */
+function deviceRole(key) {
+  return (State.portRoles || []).find((r) => r.key === key) || null;
+}
+function deviceRoleColor(key) {
+  const r = deviceRole(key);
+  return r ? r.color : '#475569';
+}
+function deviceRoleLabel(key) {
+  const r = deviceRole(key);
+  return r ? `${r.icon || ''} ${r.title}`.trim() : '';
+}
 
 Sections.interfaces = () => {
   const ports = pathGet(State.intent, 'interfaces.list', []) || [];
   const vlans = pathGet(State.intent, 'vlans.list', []) || [];
+  const roles = State.portRoles || [];
   const filtered = ports.filter((p) => {
     if (PortsUI.roleFilter && p.role !== PortsUI.roleFilter) return false;
+    if (PortsUI.deviceRoleFilter && (p.device_role || '') !== PortsUI.deviceRoleFilter) return false;
     if (!PortsUI.filter) return true;
     const q = PortsUI.filter.toLowerCase();
     return (p.name || '').toLowerCase().includes(q)
       || (p.description || '').toLowerCase().includes(q)
+      || deviceRoleLabel(p.device_role).toLowerCase().includes(q)
       || String(p.access_vlan || '').includes(q);
   });
 
+  const byDevice = PortsUI.colorBy === 'device';
   const chips = filtered.map((p) => {
     const sel = PortsUI.selected.has(p.name);
-    const color = ROLE_COLOR[p.role] || '#64748b';
-    return `<div class="port-chip r-${esc(p.role)} ${sel ? 'sel' : ''}" data-port="${attr(p.name)}">
-      <span class="dot" style="background:${color}"></span>
+    const dr = deviceRole(p.device_role);
+    const color = byDevice && dr ? dr.color : (ROLE_COLOR[p.role] || '#64748b');
+    const sub = byDevice && dr
+      ? `${esc(dr.icon || '')} ${esc(dr.title)}`.trim()
+      : (p.role === 'unused' ? 'خاموش'
+        : (p.access_vlan ? 'VLAN ' + fa(p.access_vlan) : ROLE_FA[p.role] || ''));
+    return `<div class="port-chip r-${esc(p.role)} ${sel ? 'sel' : ''}" data-port="${attr(p.name)}"
+        title="${attr(`${p.name}${dr ? ' · ' + dr.title : ''}${p.description ? ' · ' + p.description : ''}`)}">
+      <span class="dot" style="background:${attr(color)}"></span>
       <div class="pn">${esc(shortName(p.name))}</div>
-      <div class="pv">${p.role === 'unused' ? 'خاموش' : (p.access_vlan ? 'VLAN ' + fa(p.access_vlan) : ROLE_FA[p.role] || '')}</div>
+      <div class="pv">${sub}</div>
     </div>`;
   }).join('');
+
+  const legend = byDevice
+    ? roles.filter((r) => filtered.some((p) => p.device_role === r.key))
+      .map((r) => `<span><i style="background:${attr(r.color)}"></i>${esc(r.icon || '')} ${esc(r.title)}</span>`).join('')
+      + (filtered.some((p) => !p.device_role)
+        ? '<span><i style="background:#475569"></i>بدون نقش</span>' : '')
+    : Object.keys(ROLE_FA).map((r) =>
+      `<span><i style="background:${ROLE_COLOR[r]}"></i>${ROLE_FA[r]}</span>`).join('');
 
   const rows = filtered.map((p) => {
     const i = ports.indexOf(p);
     const vlanOpts = [{ v: 0, t: '—' }].concat(vlans.map((v) => ({ v: v.id, t: `${v.id} · ${v.name}` })));
+    const dr = deviceRole(p.device_role);
     return `<tr class="${PortsUI.selected.has(p.name) ? 'sel' : ''}">
       <td><label class="chk"><input type="checkbox" data-port-chk="${attr(p.name)}"
         ${PortsUI.selected.has(p.name) ? 'checked' : ''}></label></td>
       <td class="mono">${esc(shortName(p.name))}</td>
       <td><input type="text" data-path="interfaces.list.${i}.description" data-kind="text"
         value="${attr(p.description || '')}" placeholder="توضیح"></td>
+      <td><div class="row" style="gap:6px;flex-wrap:nowrap">
+        <span style="width:9px;height:9px;border-radius:3px;flex:0 0 9px;
+          background:${attr(dr ? dr.color : '#475569')}"></span>
+        <select data-path="interfaces.list.${i}.device_role" data-kind="text">
+          <option value="">— بدون نقش —</option>
+          ${roles.map((r) => `<option value="${attr(r.key)}"
+            ${p.device_role === r.key ? 'selected' : ''}>${esc(r.icon || '')} ${esc(r.title)}</option>`).join('')}
+        </select></div></td>
       <td><select data-path="interfaces.list.${i}.role" data-kind="text">
         ${Object.keys(ROLE_FA).map((r) => `<option value="${r}" ${p.role === r ? 'selected' : ''}>${ROLE_FA[r]}</option>`).join('')}
       </select></td>
@@ -228,6 +268,9 @@ Sections.interfaces = () => {
         value="${attr(p.ps_maximum || 3)}" min="1" max="132" style="width:70px"></td>
       <td><label class="chk"><input type="checkbox" data-path="interfaces.list.${i}.bpduguard"
         data-kind="bool" ${p.bpduguard ? 'checked' : ''}></label></td>
+      <td><label class="chk" title="مسدودسازی DHCP روی این پورت">
+        <input type="checkbox" data-port-dhcp="${attr(p.name)}"
+        ${(pathGet(State.intent, 'dhcp.excluded_ports', []) || []).includes(p.name) ? 'checked' : ''}></label></td>
       <td><label class="chk"><input type="checkbox" data-path="interfaces.list.${i}.enabled"
         data-kind="bool" ${p.enabled !== false ? 'checked' : ''}></label></td></tr>`;
   }).join('');
@@ -248,28 +291,41 @@ Sections.interfaces = () => {
           ⚙️ ساخت خودکار پورت‌ها</button></div></div></div>` : '')
 
     + (ports.length ? F.card('نمای کلی پورت‌ها', `<div class="row mb">
-        <input type="search" id="portSearch" placeholder="جست‌وجوی پورت، توضیح یا VLAN…"
-          value="${attr(PortsUI.filter)}" style="max-width:280px">
-        <select id="portRoleFilter" style="max-width:190px">
-          <option value="">همه نقش‌ها</option>
+        <input type="search" id="portSearch" placeholder="جست‌وجوی پورت، توضیح، نقش یا VLAN…"
+          value="${attr(PortsUI.filter)}" style="max-width:260px">
+        <select id="portDeviceRoleFilter" style="max-width:200px">
+          <option value="">همه نقش‌های دستگاه</option>
+          ${roles.map((r) => `<option value="${attr(r.key)}"
+            ${PortsUI.deviceRoleFilter === r.key ? 'selected' : ''}>${esc(r.icon || '')} ${esc(r.title)}</option>`).join('')}
+        </select>
+        <select id="portRoleFilter" style="max-width:170px">
+          <option value="">همه نقش‌های فنی</option>
           ${Object.keys(ROLE_FA).map((r) => `<option value="${r}" ${PortsUI.roleFilter === r ? 'selected' : ''}>${ROLE_FA[r]}</option>`).join('')}
+        </select>
+        <select id="portColorBy" style="max-width:170px">
+          <option value="device" ${byDevice ? 'selected' : ''}>رنگ بر اساس نقش دستگاه</option>
+          <option value="tech" ${byDevice ? '' : 'selected'}>رنگ بر اساس نقش فنی</option>
         </select>
         <span class="sp" style="margin-right:auto"></span>
         <button class="btn sm ghost" data-act="ports-select-all">انتخاب همه نمایش‌داده‌شده</button>
         <button class="btn sm ghost" data-act="ports-select-none">لغو انتخاب</button>
       </div>
       <div class="port-grid">${chips}</div>
-      <div class="legend">${Object.keys(ROLE_FA).map((r) =>
-      `<span><i style="background:${ROLE_COLOR[r]}"></i>${ROLE_FA[r]}</span>`).join('')}</div>`) : '')
+      <div class="legend">${legend}</div>
+      <div class="alert info mt-s"><span class="ic">🎨</span><div>
+        نقش دستگاه‌ها و رنگشان از <b>تنظیمات ← نقش دستگاه‌های متصل</b> قابل
+        افزودن و ویرایش است (مثلاً دستگاه POS یا رادیولوژی).</div></div>`) : '')
 
     + (ports.length ? F.card('جدول تنظیمات پورت‌ها',
       `<div class="tbl-wrap"><table class="tbl"><thead><tr>
-        <th style="width:40px"></th><th style="width:110px">پورت</th><th>توضیح</th>
-        <th style="width:140px">نقش</th><th style="width:150px">VLAN داده</th>
-        <th style="width:150px">VLAN صوت</th><th style="width:70px">Port-Sec</th>
-        <th style="width:80px">حداکثر MAC</th><th style="width:80px">BPDU</th>
+        <th style="width:40px"></th><th style="width:105px">پورت</th><th>توضیح</th>
+        <th style="width:190px">نقش دستگاه</th>
+        <th style="width:130px">نقش فنی</th><th style="width:145px">VLAN داده</th>
+        <th style="width:145px">VLAN صوت</th><th style="width:70px">Port-Sec</th>
+        <th style="width:80px">حداکثر MAC</th><th style="width:70px">BPDU</th>
+        <th style="width:80px" title="مسدودسازی DHCP روی پورت">بدون DHCP</th>
         <th style="width:60px">فعال</th></tr></thead>
-        <tbody>${rows || '<tr><td colspan="10" class="empty">موردی با این فیلتر یافت نشد</td></tr>'}</tbody>
+        <tbody>${rows || '<tr><td colspan="12" class="empty">موردی با این فیلتر یافت نشد</td></tr>'}</tbody>
       </table></div>`) : '')
 
     + F.card('پیش‌فرض‌های پورت دسترسی', F.grid(3,
@@ -361,9 +417,91 @@ Sections.dhcp = () => sectionHeader('سرویس و حفاظت DHCP',
       { key: 'end', label: 'تا آدرس', ph: '10.10.10.20' },
     ], { addLabel: 'افزودن بازه مستثنی', empty: 'بازه‌ای تعریف نشده است' }))
 
+  + F.card('پورت‌های مستثنی از DHCP', (() => {
+    const ports = pathGet(State.intent, 'interfaces.list', []) || [];
+    const excluded = pathGet(State.intent, 'dhcp.excluded_ports', []) || [];
+    const roles = State.portRoles || [];
+    const chips = ports.map((p) => {
+      const on = excluded.includes(p.name);
+      const dr = roles.find((r) => r.key === p.device_role);
+      return `<div class="port-chip ${on ? 'sel' : ''}" data-dhcp-port="${attr(p.name)}"
+          title="${attr(p.name + (dr ? ' · ' + dr.title : ''))}">
+        <span class="dot" style="background:${attr(on ? '#ef4444' : (dr ? dr.color : '#475569'))}"></span>
+        <div class="pn">${esc(shortName(p.name))}</div>
+        <div class="pv">${on ? 'بدون DHCP' : esc(dr ? (dr.icon || '') : '—')}</div></div>`;
+    }).join('');
+    return `<div class="alert warn"><span class="ic">🚫</span><div>
+        روی پورت‌های انتخاب‌شده، درخواست و پاسخ DHCP مسدود می‌شود و نرخ DHCP Snooping
+        به صفر می‌رسد. مناسب برای دستگاه‌هایی با <b>آدرس ثابت</b> مانند سرور، دوربین،
+        POS یا تجهیزات پزشکی. ACL با نام
+        <code class="mono">${esc(pathGet(State.intent, 'dhcp.exclude_acl_name', 'ACL-NO-DHCP'))}</code>
+        ساخته و روی پورت اعمال می‌شود.</div></div>
+      ${F.text('dhcp.exclude_acl_name', 'نام ACL مسدودسازی DHCP', { ph: 'ACL-NO-DHCP' })}
+      <div class="row mb">
+        <span class="badge ${excluded.length ? 'danger' : 'info'}">
+          ${fa(excluded.length)} پورت مستثنی</span>
+        <span class="sp" style="margin-right:auto"></span>
+        <button class="btn sm ghost" data-act="dhcp-exclude-none">پاک‌کردن همه</button>
+        <button class="btn sm ghost" data-act="dhcp-exclude-by-role">
+          انتخاب بر اساس نقش دستگاه</button>
+      </div>
+      ${ports.length ? `<div class="port-grid">${chips}</div>`
+        : '<div class="empty">ابتدا فهرست پورت‌ها را بسازید</div>'}`;
+  })())
+
   + F.card('رله DHCP (ip helper-address)',
     F.toggle('dhcp.relay.enabled', 'فعال‌سازی رله', { def: false, help: 'ارسال درخواست‌ها به سرور DHCP مرکزی' })
     + F.tags('dhcp.relay.helpers', 'آدرس سرورهای DHCP', { ph: '10.99.0.20 و Enter' }));
+
+/* ================== دسترسی از خارج از شبکه ================== */
+registerRepeaterDefault('external_access.sources', () => ({
+  cidr: '', description: '', destination: '', protocol: 'ip', port: '',
+  action: 'permit', enabled: true,
+}));
+
+Sections.external_access = () => {
+  const vlans = pathGet(State.intent, 'vlans.list', []) || [];
+  return sectionHeader('دسترسی از خارج از شبکه',
+    'تعیین اینکه چه آدرس‌هایی از بیرون اجازه ورود به شبکه‌های این سوئیچ را دارند',
+    ['external_access'])
+
+    + F.card('تنظیمات پایه',
+      `<div class="alert warn"><span class="ic">🚪</span><div>
+        یک ACL ورودی ساخته و روی <b>مرز شبکه</b> (پورت آپلینک یا SVI) اعمال می‌شود.
+        هر آدرسی که در فهرست زیر نباشد، با رفتار پیش‌فرض برخورد می‌کند.
+        <br><b>پیش از اعمال، حتماً آدرس خودتان را در فهرست مجاز بگذارید</b>، وگرنه
+        دسترسی مدیریتی شما از بیرون قطع می‌شود.</div></div>`
+      + F.grid(3,
+        F.toggle('external_access.enabled', 'فعال‌سازی کنترل دسترسی خارجی', { def: false }),
+        F.text('external_access.acl_name', 'نام ACL', { ph: 'ACL-EXTERNAL-IN' }),
+        F.select('external_access.default_action', 'رفتار پیش‌فرض', [
+          { v: 'deny', t: 'مسدودسازی (توصیه‌شده)' },
+          { v: 'permit', t: 'اجازه (فهرست بی‌اثر می‌شود)' }], { def: 'deny' }),
+        F.select('external_access.apply_to', 'محل اعمال', [
+          { v: 'uplink', t: 'پورت‌های آپلینک و لایه ۳' },
+          { v: 'svi', t: 'اینترفیس‌های VLAN (SVI)' },
+          { v: 'both', t: 'هر دو' }], { def: 'uplink' }),
+        F.toggle('external_access.allow_established', 'اجازه پاسخ ارتباط‌های داخلی',
+          { def: true, help: 'tcp established — بدون آن، مرور اینترنت از داخل قطع می‌شود' }),
+        F.toggle('external_access.allow_icmp_echo_reply', 'اجازه پاسخ ping و خطاهای ICMP',
+          { def: true }),
+        F.toggle('external_access.log_denied', 'ثبت ترافیک مسدودشده در لاگ', { def: true }))
+      + F.tags('external_access.svi_vlans', 'VLANهایی که ACL روی آن‌ها اعمال شود', {
+        ph: '99 و Enter',
+        help: vlans.length ? 'VLANهای موجود: ' + vlans.map((v) => v.id).join('، ') : '' }))
+
+    + F.card('آدرس‌های مجاز از بیرون', repeater('external_access.sources', [
+      { key: 'enabled', label: 'فعال', type: 'bool', width: '70px' },
+      { key: 'action', label: 'اقدام', type: 'select', width: '110px',
+        options: [{ v: 'permit', t: 'اجازه' }, { v: 'deny', t: 'مسدود' }] },
+      { key: 'cidr', label: 'آدرس مبدأ (IP یا CIDR)', ph: '203.0.113.5 یا 198.51.100.0/24' },
+      { key: 'destination', label: 'مقصد مجاز (خالی = همه)', ph: '10.99.0.2' },
+      { key: 'protocol', label: 'پروتکل', type: 'select', width: '110px',
+        options: ['ip', 'tcp', 'udp', 'icmp'] },
+      { key: 'port', label: 'پورت مقصد', ph: '443 یا 80 443', width: '140px' },
+      { key: 'description', label: 'توضیح', fa: true, ph: 'دفتر مرکزی' },
+    ], { addLabel: 'افزودن آدرس مجاز', empty: 'هیچ آدرسی تعریف نشده — با رفتار پیش‌فرض «مسدود» همه ترافیک ورودی بسته می‌شود' }));
+};
 
 /* ============================ ۶) STP ============================ */
 Sections.stp = () => sectionHeader('درخت پوشا (Spanning-Tree)',

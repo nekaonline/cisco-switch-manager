@@ -81,9 +81,9 @@ def _physical_ports(f: dict) -> list[dict]:
 # ======================================================= دسترسی مدیریتی
 @rule("ACC-001")
 def r_telnet(f):
-    bad = [l["name"] for l in f.get("lines", [])
-           if l["name"].startswith("line vty")
-           and ("telnet" in (l.get("transport_input") or "") or l.get("transport_input") == "all")]
+    bad = [ln["name"] for ln in f.get("lines", [])
+           if ln["name"].startswith("line vty")
+           and ("telnet" in (ln.get("transport_input") or "") or ln.get("transport_input") == "all")]
     if bad:
         return Finding(
             "ACC-001", "Telnet روی خطوط VTY فعال است", "critical", "access",
@@ -96,8 +96,8 @@ def r_telnet(f):
 
 @rule("ACC-002")
 def r_no_transport_restrict(f):
-    bad = [l["name"] for l in f.get("lines", [])
-           if l["name"].startswith("line vty") and not l.get("transport_input")]
+    bad = [ln["name"] for ln in f.get("lines", [])
+           if ln["name"].startswith("line vty") and not ln.get("transport_input")]
     if bad:
         return Finding(
             "ACC-002", "محدودیت پروتکل ورودی روی VTY تعریف نشده", "high", "access",
@@ -119,8 +119,8 @@ def r_ssh_version(f):
 
 @rule("ACC-004")
 def r_vty_acl(f):
-    vty = [l for l in f.get("lines", []) if l["name"].startswith("line vty")]
-    bad = [l["name"] for l in vty if not l.get("access_class")]
+    vty = [ln for ln in f.get("lines", []) if ln["name"].startswith("line vty")]
+    bad = [ln["name"] for ln in vty if not ln.get("access_class")]
     if vty and bad:
         return Finding(
             "ACC-004", "دسترسی مدیریتی به شبکه‌های مشخص محدود نشده", "high", "access",
@@ -135,9 +135,9 @@ def r_vty_acl(f):
 
 @rule("ACC-005")
 def r_exec_timeout(f):
-    bad = [l["name"] for l in f.get("lines", [])
-           if not l.get("no_exec")
-           and (l.get("exec_timeout") in (None, 0) or (l.get("exec_timeout") or 0) > 900)]
+    bad = [ln["name"] for ln in f.get("lines", [])
+           if not ln.get("no_exec")
+           and (ln.get("exec_timeout") in (None, 0) or (ln.get("exec_timeout") or 0) > 900)]
     if bad:
         return Finding(
             "ACC-005", "Exec-timeout تنظیم نشده یا بیش از حد طولانی است", "medium", "access",
@@ -159,8 +159,8 @@ def r_http_server(f):
 
 @rule("ACC-007")
 def r_aux(f):
-    aux = [l for l in f.get("lines", []) if l["name"].startswith("line aux")]
-    if aux and not any("none" in (l.get("transport_input") or "") for l in aux):
+    aux = [ln for ln in f.get("lines", []) if ln["name"].startswith("line aux")]
+    if aux and not any("none" in (ln.get("transport_input") or "") for ln in aux):
         return Finding(
             "ACC-007", "پورت AUX غیرفعال نشده است", "medium", "access",
             "پورت AUX یک مسیر دسترسی فیزیکی فراموش‌شده و بدون پایش است.",
@@ -936,7 +936,7 @@ def run_scan(facts: dict) -> dict[str, Any]:
         if result:
             findings.append(result.to_dict())
 
-    counts = {k: 0 for k in SEVERITY_WEIGHT}
+    counts = dict.fromkeys(SEVERITY_WEIGHT, 0)
     penalty = 0
     for item in findings:
         counts[item["severity"]] += 1

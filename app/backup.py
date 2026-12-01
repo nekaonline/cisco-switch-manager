@@ -262,7 +262,7 @@ def restore(device_row: dict[str, Any], password: str, secret: str,
     }
 
 
-def _restore_replace(sess: "dev.SwitchSession", raw_config: str,
+def _restore_replace(sess: dev.SwitchSession, raw_config: str,
                      safety_reload: int, save: bool) -> dict[str, Any]:
     """جایگزینی کامل با `configure replace` از طریق انتقال فایل با SCP."""
     try:

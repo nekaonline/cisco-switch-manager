@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import hmac
+import re
 import secrets
+import subprocess
+import time
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -41,6 +44,66 @@ def client_ip(request: Request) -> str:
     return (request.client.host if request.client else "")[:45]
 
 
+_ARP_LINE = re.compile(
+    r"^\S*\s*\(?(\d{1,3}(?:\.\d{1,3}){3})\)?\s.*?\b([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})\b")
+_MAC_CACHE: dict[str, tuple[str, float]] = {}
+_MAC_TTL = 120.0
+
+
+def client_mac(ip: str) -> str:
+    """آدرس MAC کاربر از جدول ARP سیستم‌عامل سرور.
+
+    تنها زمانی مقدار دارد که کاربر در همان شبکه محلیِ سرور باشد؛ اگر ترافیک از
+    مسیریاب یا پراکسی عبور کرده باشد، MAC واقعی کاربر در دسترس نیست و رشته
+    خالی برمی‌گردد. این یک محدودیت ذاتی شبکه است، نه نقص سامانه.
+    """
+    if not ip or ip in ("127.0.0.1", "::1", ""):
+        return ""
+    now = time.monotonic()
+    cached = _MAC_CACHE.get(ip)
+    if cached and now - cached[1] < _MAC_TTL:
+        return cached[0]
+
+    mac = ""
+    try:
+        with open("/proc/net/arp", encoding="utf-8") as fh:
+            next(fh, None)  # سرآیند
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 4 and parts[0] == ip and parts[3] != "00:00:00:00:00:00":
+                    mac = parts[3].lower()
+                    break
+    except OSError:
+        pass
+
+    if not mac:
+        try:
+            out = subprocess.run(["arp", "-n", ip], capture_output=True, text=True,
+                                 timeout=1.5, check=False).stdout
+            for line in out.splitlines():
+                m = _ARP_LINE.match(line.strip())
+                if m and m.group(1) == ip:
+                    mac = m.group(2).lower()
+                    break
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    _MAC_CACHE[ip] = (mac, now)
+    if len(_MAC_CACHE) > 512:
+        _MAC_CACHE.clear()
+    return mac
+
+
+def client_fingerprint(request: Request) -> dict[str, str]:
+    """مجموعه شناسه‌های کاربر برای ثبت در سابقه ورود و حسابرسی."""
+    ip = client_ip(request)
+    return {
+        "ip": ip,
+        "mac": client_mac(ip),
+        "user_agent": (request.headers.get("user-agent") or "")[:250],
+    }
+
+
 # --------------------------------------------------------- محدودسازی ورود
 def is_locked(ip: str, username: str) -> int:
     """در صورت قفل بودن، تعداد ثانیه باقی‌مانده را برمی‌گرداند."""
@@ -58,10 +121,26 @@ def is_locked(ip: str, username: str) -> int:
     return 0
 
 
-def record_attempt(username: str, ip: str, ok: bool) -> None:
-    db.execute("INSERT INTO login_attempts(username, ip, ok, ts) VALUES(?,?,?,?)",
-               (username[:64], ip, 1 if ok else 0, db.now()))
-    db.execute("DELETE FROM login_attempts WHERE ts < ?", (db.now() - 7 * 86400,))
+def record_attempt(username: str, ok: bool, fingerprint: dict[str, str],
+                   reason: str = "") -> None:
+    db.execute(
+        "INSERT INTO login_attempts(username, ip, mac, hostname, user_agent, reason, "
+        "ok, ts) VALUES(?,?,?,?,?,?,?,?)",
+        (username[:64], fingerprint.get("ip", ""), fingerprint.get("mac", ""),
+         fingerprint.get("hostname", ""), fingerprint.get("user_agent", ""),
+         reason[:120], 1 if ok else 0, db.now()))
+    db.execute("DELETE FROM login_attempts WHERE ts < ?", (db.now() - 90 * 86400,))
+
+
+def login_history(limit: int = 200, username: str = "") -> list[dict[str, Any]]:
+    if username:
+        rows = db.query(
+            "SELECT * FROM login_attempts WHERE username=? ORDER BY ts DESC LIMIT ?",
+            (username, limit))
+    else:
+        rows = db.query("SELECT * FROM login_attempts ORDER BY ts DESC LIMIT ?",
+                        (limit,))
+    return db.rows_to_list(rows)
 
 
 # -------------------------------------------------------------------- نشست

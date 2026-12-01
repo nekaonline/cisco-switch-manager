@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
     ts          INTEGER NOT NULL,
     username    TEXT DEFAULT '',
     ip          TEXT DEFAULT '',
+    mac         TEXT DEFAULT '',
     action      TEXT NOT NULL,
     target      TEXT DEFAULT '',
     detail      TEXT DEFAULT '',
@@ -138,13 +139,98 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
 
 CREATE TABLE IF NOT EXISTS login_attempts (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    username  TEXT NOT NULL,
-    ip        TEXT NOT NULL,
-    ok        INTEGER NOT NULL,
-    ts        INTEGER NOT NULL
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    username   TEXT NOT NULL,
+    ip         TEXT NOT NULL,
+    mac        TEXT DEFAULT '',        -- فقط اگر کاربر در همان شبکه محلی سرور باشد
+    hostname   TEXT DEFAULT '',
+    user_agent TEXT DEFAULT '',
+    reason     TEXT DEFAULT '',        -- دلیل ناموفق بودن
+    ok         INTEGER NOT NULL,
+    ts         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_attempt ON login_attempts(ip, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_attempt_user ON login_attempts(username, ts DESC);
+
+-- نقش‌های دستگاه متصل به پورت (POS، رادیولوژی، دوربین و …) با رنگ اختصاصی
+CREATE TABLE IF NOT EXISTS port_roles (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    key         TEXT UNIQUE NOT NULL,
+    title       TEXT NOT NULL,
+    color       TEXT NOT NULL DEFAULT '#4f7cff',
+    icon        TEXT DEFAULT '',
+    description TEXT DEFAULT '',
+    vlan        INTEGER DEFAULT 0,          -- VLAN پیشنهادی
+    zt_policy   TEXT DEFAULT '',            -- سیاست Zero-Trust پیشنهادی
+    ps_maximum  INTEGER DEFAULT 0,          -- حداکثر MAC پیشنهادی (۰ = پیش‌فرض)
+    dhcp_exclude INTEGER NOT NULL DEFAULT 0,
+    builtin     INTEGER NOT NULL DEFAULT 0,
+    sort_order  INTEGER NOT NULL DEFAULT 100,
+    created_at  INTEGER NOT NULL,
+    created_by  TEXT DEFAULT ''
+);
+
+-- رویدادهای بالا/پایین شدن لینک پورت‌ها
+CREATE TABLE IF NOT EXISTS link_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    interface  TEXT NOT NULL,
+    state      TEXT NOT NULL,            -- up | down | err-disabled
+    vlan       TEXT DEFAULT '',
+    speed      TEXT DEFAULT '',
+    duplex     TEXT DEFAULT '',
+    mac        TEXT DEFAULT '',
+    ip         TEXT DEFAULT '',
+    hostname   TEXT DEFAULT '',
+    vendor     TEXT DEFAULT '',
+    note       TEXT DEFAULT '',
+    ts         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_link_dev ON link_events(device_id, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_link_if ON link_events(device_id, interface, ts DESC);
+
+-- شناسنامه دستگاه‌های متصل (آخرین وضعیت هر پورت)
+CREATE TABLE IF NOT EXISTS endpoints (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    interface   TEXT NOT NULL,
+    mac         TEXT DEFAULT '',
+    ip          TEXT DEFAULT '',
+    hostname    TEXT DEFAULT '',
+    vendor      TEXT DEFAULT '',
+    vlan        TEXT DEFAULT '',
+    source      TEXT DEFAULT '',        -- mac-table | dhcp-snooping | arp | cdp | lldp
+    first_seen  INTEGER NOT NULL,
+    last_seen   INTEGER NOT NULL,
+    seen_count  INTEGER NOT NULL DEFAULT 1
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ep_uniq ON endpoints(device_id, interface, mac);
+CREATE INDEX IF NOT EXISTS idx_ep_dev ON endpoints(device_id, last_seen DESC);
+
+-- وضعیت آخرین پایش لینک‌ها برای تشخیص تغییر
+CREATE TABLE IF NOT EXISTS link_state (
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    interface  TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    since      INTEGER NOT NULL,
+    last_up    INTEGER DEFAULT 0,
+    last_down  INTEGER DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, interface)
+);
+
+-- تاریخچه ویرایش پیکربندی در سامانه (مدل نیت)
+CREATE TABLE IF NOT EXISTS intent_history (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    sections   TEXT DEFAULT '',          -- بخش‌های تغییریافته
+    summary    TEXT DEFAULT '',          -- خلاصه فارسی تغییرات
+    changes    TEXT DEFAULT '[]',        -- [{path, before, after}]
+    payload    TEXT NOT NULL,            -- نسخه کامل پس از تغییر
+    created_at INTEGER NOT NULL,
+    created_by TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ih_dev ON intent_history(device_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS app_settings (
     key    TEXT PRIMARY KEY,
@@ -181,6 +267,11 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("snapshots", "byte_size", "INTEGER DEFAULT 0"),
     ("snapshots", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("snapshots", "note", "TEXT DEFAULT ''"),
+    ("login_attempts", "mac", "TEXT DEFAULT ''"),
+    ("login_attempts", "hostname", "TEXT DEFAULT ''"),
+    ("login_attempts", "user_agent", "TEXT DEFAULT ''"),
+    ("login_attempts", "reason", "TEXT DEFAULT ''"),
+    ("audit_log", "mac", "TEXT DEFAULT ''"),
 ]
 
 
@@ -258,9 +349,10 @@ def log_action(
     target: str = "",
     detail: str = "",
     severity: str = "info",
+    mac: str = "",
 ) -> None:
     execute(
-        "INSERT INTO audit_log(ts, username, ip, action, target, detail, severity) "
-        "VALUES(?,?,?,?,?,?,?)",
-        (now(), username, ip, action, target, detail[:4000], severity),
+        "INSERT INTO audit_log(ts, username, ip, mac, action, target, detail, severity) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (now(), username, ip, mac, action, target, detail[:4000], severity),
     )

@@ -29,15 +29,31 @@ Views.dashboard = async () => {
         <div><div class="v">${fa(d.snapshots_total)}</div><div class="l">نسخه پیکربندی</div></div></div>
     </div>`;
 
+  const vlanTypeColor = {
+    data: '#4f7cff', voice: '#22d3ee', mgmt: '#8b5cf6',
+    guest: '#64748b', iot: '#f59e0b', quarantine: '#ef4444',
+  };
   const devRows = (d.devices || []).map((x) => {
     const score = x.risk_score;
     const color = score < 0 ? '#64748b' : score >= 90 ? '#22c55e' : score >= 75 ? '#84cc16'
       : score >= 60 ? '#f59e0b' : score >= 40 ? '#f97316' : '#ef4444';
+    const vlans = x.vlans || [];
+    const vlanChips = vlans.slice(0, 9).map((v) =>
+      `<span class="badge" style="background:${vlanTypeColor[v.type] || '#4f7cff'}22;
+        color:${vlanTypeColor[v.type] || '#7aa2ff'};border-color:${vlanTypeColor[v.type] || '#4f7cff'}55"
+        title="${attr(v.name || '')}">${fa(v.id)}</span>`).join(' ');
+    const more = vlans.length > 9 ? `<span class="badge info">+${fa(vlans.length - 9)}</span>` : '';
+    const links = x.links || { total: 0, up: 0 };
     return `<tr>
       <td><b>${esc(x.name)}</b><div class="fs-s txt-3">${esc(x.site || '—')}</div></td>
       <td class="mono">${esc(x.host || 'برون‌خط')}</td>
       <td>${esc(x.model || '—')}</td>
-      <td class="mono">${esc(x.ios_version || '—')}</td>
+      <td style="min-width:190px">${vlans.length
+      ? `${vlanChips} ${more}<div class="fs-s txt-3">${fa(vlans.length)} VLAN</div>`
+      : '<span class="txt-3">تعریف نشده</span>'}</td>
+      <td>${links.total
+      ? `<b style="color:#4ade80">${fa(links.up)}</b> <span class="txt-3">/ ${fa(links.total)}</span>`
+      : '<span class="txt-3">—</span>'}</td>
       <td><span class="badge ${x.last_status === 'online' ? 'ok' : 'info'}">
         ${x.last_status === 'online' ? 'در دسترس' : 'نامشخص'}</span></td>
       <td>${score < 0 ? '<span class="txt-3">اسکن نشده</span>'
@@ -46,6 +62,11 @@ Views.dashboard = async () => {
       <td><button class="btn sm" data-act="device-open" data-id="${x.id}">باز کردن</button></td>
     </tr>`;
   }).join('');
+
+  const matrix = (d.vlan_matrix || []).map((v) =>
+    `<span class="badge accent" title="${attr(v.name || '')}">
+      ${fa(v.id)}${v.name ? ' · ' + esc(v.name) : ''}
+      <span class="txt-3">(${fa(v.devices)} سوئیچ)</span></span>`).join(' ');
 
   const changes = (d.recent_changes || []).map((c) => `
     <div class="list-item">
@@ -76,13 +97,18 @@ Views.dashboard = async () => {
         ${sparkline(d.trend || [])}
       </div>
     </div>
-    <div class="card"><div class="card-h"><h2>دستگاه‌ها</h2><span class="sp"></span>
+    <div class="card"><div class="card-h"><h2>دستگاه‌ها و شبکه‌های مجازی آن‌ها</h2>
+      <div class="d">ستون VLAN، شناسه شبکه‌های مجازی تعریف‌شده روی هر سوئیچ را نشان می‌دهد.</div>
+      <span class="sp"></span>
       <button class="btn sm primary" data-act="device-new">+ افزودن دستگاه</button></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr>
-        <th>نام</th><th>آدرس</th><th>مدل</th><th>نسخه IOS</th><th>وضعیت</th>
-        <th>امتیاز امنیتی</th><th>آخرین همگام‌سازی</th><th></th></tr></thead>
-        <tbody>${devRows || '<tr><td colspan="8" class="empty">هنوز دستگاهی ثبت نشده است</td></tr>'}</tbody>
-      </table></div></div>
+        <th>نام</th><th>آدرس</th><th>مدل</th><th>VLANها</th><th>لینک فعال</th>
+        <th>وضعیت</th><th>امتیاز امنیتی</th><th>آخرین همگام‌سازی</th><th></th></tr></thead>
+        <tbody>${devRows || '<tr><td colspan="9" class="empty">هنوز دستگاهی ثبت نشده است</td></tr>'}</tbody>
+      </table></div>
+      ${matrix ? `<div class="sec-divider">همه VLANهای شبکه</div>
+        <div class="row" style="gap:6px">${matrix}</div>` : ''}
+    </div>
     <div class="grid g2">
       <div class="card"><div class="card-h"><h2>تغییرات اخیر</h2></div>${changes}</div>
       <div class="card"><div class="card-h"><h2>رویدادهای سامانه</h2></div>${auditList}</div>
@@ -389,6 +415,163 @@ Views.live = async () => {
     </div>`;
 };
 
+/* ==================== سابقه لینک و دستگاه‌های متصل ==================== */
+const LinkUI = { tab: 'summary', iface: '', search: '' };
+
+Views.links = async () => {
+  if (!State.deviceId) return noDevice();
+  const data = await apiTry(`/api/devices/${State.deviceId}/telemetry`, {}, null);
+  if (!data) return '<div class="empty">بارگذاری سابقه لینک‌ها ناموفق بود.</div>';
+  const dev = State.devices.find((d) => d.id === State.deviceId) || {};
+  const q = LinkUI.search.toLowerCase();
+  const match = (o) => !q || Object.values(o).some((v) =>
+    String(v == null ? '' : v).toLowerCase().includes(q));
+
+  const stateBadge = (s) => ({
+    up: '<span class="badge ok">بالا</span>',
+    down: '<span class="badge info">پایین</span>',
+    'err-disabled': '<span class="badge danger">Err-Disabled</span>',
+  }[s] || `<span class="badge info">${esc(s)}</span>`);
+
+  const summary = (data.summary || []).filter(match);
+  const events = (data.events || []).filter(match);
+  const endpoints = (data.endpoints || []).filter(match);
+  const upNow = (data.summary || []).filter((s) => s.state === 'up').length;
+
+  const summaryRows = summary.map((s) => `<tr>
+    <td class="mono">${esc(shortName(s.interface))}</td>
+    <td>${stateBadge(s.state)}</td>
+    <td>${s.since ? timeAgo(s.since) : '—'}</td>
+    <td title="${attr(s.last_up ? dateFa(s.last_up) : '')}">
+      ${s.last_up ? dateFa(s.last_up) : '<span class="txt-3">هرگز</span>'}</td>
+    <td class="mono fs-s">${esc(s.mac || '—')}</td>
+    <td class="mono fs-s">${esc(s.ip || '—')}</td>
+    <td>${esc(s.hostname || '—')}</td>
+    <td class="fs-s">${esc(s.vendor || '—')}</td>
+    <td class="mono">${esc(s.vlan || '—')}</td>
+    <td><button class="btn sm ghost" data-act="link-filter"
+      data-iface="${attr(s.interface)}">سابقه</button></td></tr>`).join('');
+
+  const eventRows = events.map((e) => `<tr>
+    <td>${dateFa(e.ts)}<div class="fs-s txt-3">${timeAgo(e.ts)}</div></td>
+    <td class="mono">${esc(shortName(e.interface))}</td>
+    <td>${stateBadge(e.state)}</td>
+    <td class="mono">${esc(e.vlan || '—')}</td>
+    <td class="mono fs-s">${esc(e.speed || '—')}/${esc(e.duplex || '—')}</td>
+    <td class="mono fs-s">${esc(e.mac || '—')}</td>
+    <td class="mono fs-s">${esc(e.ip || '—')}</td>
+    <td>${esc(e.hostname || '—')}</td>
+    <td class="fs-s">${esc(e.vendor || '—')}</td></tr>`).join('');
+
+  const epRows = endpoints.map((e) => `<tr>
+    <td class="mono">${esc(shortName(e.interface))}</td>
+    <td class="mono fs-s">${esc(e.mac || '—')}</td>
+    <td class="mono fs-s">${esc(e.ip || '—')}</td>
+    <td>${esc(e.hostname || '—')}</td>
+    <td class="fs-s">${esc(e.vendor || '—')}</td>
+    <td class="mono">${esc(e.vlan || '—')}</td>
+    <td><span class="badge info">${esc({
+    'dhcp-snooping': 'DHCP Snooping', 'device-tracking': 'Device Tracking',
+    arp: 'ARP', 'mac-table': 'جدول MAC', cdp: 'CDP',
+  }[e.source] || e.source || '—')}</span></td>
+    <td>${dateFa(e.first_seen)}</td>
+    <td>${dateFa(e.last_seen)}<div class="fs-s txt-3">${timeAgo(e.last_seen)}</div></td>
+    <td>${fa(e.seen_count)}</td></tr>`).join('');
+
+  const tabs = [
+    ['summary', `وضعیت پورت‌ها (${fa(summary.length)})`],
+    ['events', `سابقه تغییر لینک (${fa(events.length)})`],
+    ['endpoints', `دستگاه‌های شناسایی‌شده (${fa(endpoints.length)})`],
+  ].map(([k, t]) => `<button class="${LinkUI.tab === k ? 'active' : ''}"
+      data-link-tab="${k}">${esc(t)}</button>`).join('');
+
+  return `
+  <div class="grid g4 mb">
+    <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">⬆</div>
+      <div><div class="v">${fa(upNow)}</div><div class="l">پورت فعال اکنون</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(100,116,139,.2);color:#94a3b8">🔌</div>
+      <div><div class="v">${fa((data.summary || []).length)}</div><div class="l">پورت پایش‌شده</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#7aa2ff">🖥️</div>
+      <div><div class="v">${fa((data.endpoints || []).length)}</div><div class="l">دستگاه شناسایی‌شده</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(139,92,246,.16);color:#c4b5fd">📈</div>
+      <div><div class="v">${fa((data.events || []).length)}</div><div class="l">رویداد ثبت‌شده</div></div></div>
+  </div>
+
+  <div class="card"><div class="card-h"><h2>سابقه لینک و دستگاه‌های متصل</h2>
+    <div class="d">هر بار پایش، وضعیت پورت‌ها خوانده و تغییرات با مشخصات دستگاه متصل ثبت می‌شود.</div>
+    <span class="sp"></span>
+    <button class="btn sm primary" data-act="telemetry-collect"
+      ${dev.host ? '' : 'disabled title="این دستگاه آدرس شبکه ندارد"'}>📡 پایش اکنون</button>
+    <button class="btn sm ghost" data-act="telemetry-export">⬇ خروجی CSV</button></div>
+    ${dev.host ? '' : `<div class="alert warn"><span class="ic">⚠️</span><div>
+      برای پایش، باید آدرس و اعتبارنامه دستگاه ثبت شده باشد.</div></div>`}
+    <div class="alert info"><span class="ic">ℹ️</span><div>
+      <b>نام رایانه کاربر</b> روی سوئیچ در دسترس نیست. سامانه آن را از CDP/LLDP
+      (برای تلفن، اکسس‌پوینت و سوئیچ) یا DNS معکوس به‌دست می‌آورد؛ برای رایانه‌های
+      معمولی معمولاً فقط <b>MAC، IP، VLAN و سازنده</b> قابل شناسایی است.</div></div>
+    <div class="row mb">
+      <div class="pill-tabs">${tabs}</div>
+      <span class="sp" style="margin-right:auto"></span>
+      ${LinkUI.iface ? `<span class="badge accent">فیلتر: ${esc(shortName(LinkUI.iface))}</span>
+        <button class="btn sm ghost" data-act="link-filter" data-iface="">حذف فیلتر</button>` : ''}
+      <input type="search" id="linkSearch" placeholder="جست‌وجو در MAC، IP، نام…"
+        value="${attr(LinkUI.search)}" style="max-width:240px">
+    </div>
+    ${LinkUI.tab === 'summary' ? `<div class="tbl-wrap" style="max-height:620px">
+      <table class="tbl"><thead><tr>
+        <th>پورت</th><th>وضعیت</th><th>از</th><th>آخرین بار بالا بوده</th>
+        <th>MAC</th><th>IP</th><th>نام دستگاه</th><th>سازنده</th><th>VLAN</th><th></th>
+      </tr></thead><tbody>${summaryRows
+      || '<tr><td colspan="10" class="empty">هنوز پایشی انجام نشده — دکمه «پایش اکنون» را بزنید</td></tr>'}
+      </tbody></table></div>` : ''}
+    ${LinkUI.tab === 'events' ? `<div class="tbl-wrap" style="max-height:620px">
+      <table class="tbl"><thead><tr>
+        <th>زمان</th><th>پورت</th><th>وضعیت</th><th>VLAN</th><th>سرعت/Duplex</th>
+        <th>MAC</th><th>IP</th><th>نام دستگاه</th><th>سازنده</th>
+      </tr></thead><tbody>${eventRows
+      || '<tr><td colspan="9" class="empty">رویدادی ثبت نشده است</td></tr>'}
+      </tbody></table></div>` : ''}
+    ${LinkUI.tab === 'endpoints' ? `<div class="tbl-wrap" style="max-height:620px">
+      <table class="tbl"><thead><tr>
+        <th>پورت</th><th>MAC</th><th>IP</th><th>نام دستگاه</th><th>سازنده</th>
+        <th>VLAN</th><th>منبع شناسایی</th><th>نخستین مشاهده</th><th>آخرین مشاهده</th>
+        <th>دفعات</th>
+      </tr></thead><tbody>${epRows
+      || '<tr><td colspan="10" class="empty">دستگاهی شناسایی نشده است</td></tr>'}
+      </tbody></table></div>` : ''}
+  </div>`;
+};
+
+/* ==================== تاریخچه ویرایش پیکربندی ==================== */
+Views.history = async () => {
+  if (!State.deviceId) return noDevice();
+  const data = await apiTry(`/api/devices/${State.deviceId}/history`, {}, null);
+  const items = (data && data.items) || [];
+  const rows = items.map((h) => `<tr>
+    <td>${dateFa(h.created_at)}<div class="fs-s txt-3">${timeAgo(h.created_at)}</div></td>
+    <td>${esc(h.created_by || '—')}</td>
+    <td>${(h.section_titles || []).map((t) =>
+    `<span class="badge info">${esc(t)}</span>`).join(' ') || '—'}</td>
+    <td>${esc(h.summary || '')}</td>
+    <td class="row">
+      <button class="btn sm ghost" data-act="hist-view" data-id="${h.id}">جزئیات</button>
+      <button class="btn sm" data-act="hist-revert" data-id="${h.id}">بازگرداندن</button>
+    </td></tr>`).join('');
+
+  return `<div class="card"><div class="card-h"><h2>تاریخچه ویرایش پیکربندی</h2>
+    <div class="d">هر تغییری که در سامانه ذخیره شود — با نام کاربر، زمان و مقدار قبل و بعد —
+      اینجا ثبت می‌شود. مقادیر محرمانه پوشانده می‌شوند.</div></div>
+    <div class="alert info"><span class="ic">🔀</span><div>
+      این تاریخچه <b>ویرایش‌های داخل سامانه</b> را نشان می‌دهد. برای عکس کامل
+      پیکربندی دستگاه، به بخش «پشتیبان‌گیری و بازیابی» بروید.</div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th style="width:190px">زمان</th><th style="width:120px">کاربر</th>
+      <th style="width:260px">بخش‌ها</th><th>خلاصه تغییر</th><th style="width:190px"></th>
+    </tr></thead><tbody>${rows
+      || '<tr><td colspan="5" class="empty">هنوز ویرایشی ثبت نشده است</td></tr>'}
+    </tbody></table></div></div>`;
+};
+
 /* ============================ گزارش‌ها ============================ */
 Views.reports = async () => {
   if (!State.deviceId) return noDevice();
@@ -569,20 +752,72 @@ Views.snapshots = async () => {
     </table></div></div>`;
 };
 
+const AuditUI = { tab: 'actions' };
+
 Views.audit = async () => {
-  const data = await apiTry('/api/audit?limit=300', {}, null);
+  const [data, logins] = await Promise.all([
+    apiTry('/api/audit?limit=300', {}, null),
+    apiTry('/api/login-history?limit=300', {}, null),
+  ]);
   const rows = ((data && data.items) || []).map((a) => `<tr>
-    <td>${dateFa(a.ts)}</td><td>${esc(a.username || '—')}</td>
+    <td>${dateFa(a.ts)}<div class="fs-s txt-3">${timeAgo(a.ts)}</div></td>
+    <td>${esc(a.username || '—')}</td>
     <td><span class="badge ${a.severity === 'warning' ? 'warn' : 'info'}">${esc(a.action)}</span></td>
     <td>${esc(a.target || '—')}</td>
-    <td class="fs-s txt-2">${esc((a.detail || '').slice(0, 180))}</td>
-    <td class="mono fs-s">${esc(a.ip || '—')}</td></tr>`).join('');
-  return `<div class="card"><div class="card-h"><h2>گزارش حسابرسی سامانه</h2>
-    <div class="d">تمام عملیات کاربران سامانه به‌همراه زمان، آدرس و جزئیات ثبت می‌شود.</div></div>
-    <div class="tbl-wrap" style="max-height:640px"><table class="tbl"><thead><tr>
-      <th>زمان</th><th>کاربر</th><th>عملیات</th><th>هدف</th><th>جزئیات</th><th>آدرس</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="6" class="empty">رویدادی ثبت نشده است</td></tr>'}</tbody>
-    </table></div></div>`;
+    <td class="fs-s txt-2">${esc((a.detail || '').slice(0, 160))}</td>
+    <td class="mono fs-s">${esc(a.ip || '—')}</td>
+    <td class="mono fs-s">${esc(a.mac || '—')}</td></tr>`).join('');
+
+  const li = (logins && logins.items) || [];
+  const loginRows = li.map((l) => `<tr>
+    <td>${dateFa(l.ts)}<div class="fs-s txt-3">${timeAgo(l.ts)}</div></td>
+    <td>${esc(l.username || '—')}</td>
+    <td><span class="badge ${l.ok ? 'ok' : 'danger'}">${l.ok ? 'موفق' : 'ناموفق'}</span></td>
+    <td class="mono fs-s">${esc(l.ip || '—')}</td>
+    <td class="mono fs-s">${esc(l.mac || '—')}</td>
+    <td class="fs-s">${esc(l.reason || '—')}</td>
+    <td class="fs-s txt-3" title="${attr(l.user_agent || '')}">
+      ${esc((l.user_agent || '—').slice(0, 70))}</td></tr>`).join('');
+
+  const tabs = [
+    ['actions', `عملیات کاربران (${fa(((data && data.items) || []).length)})`],
+    ['logins', `سابقه ورود (${fa(li.length)})`],
+  ].map(([k, t]) => `<button class="${AuditUI.tab === k ? 'active' : ''}"
+      data-audit-tab="${k}">${esc(t)}</button>`).join('');
+
+  return `
+  ${AuditUI.tab === 'logins' ? `<div class="grid g4 mb">
+    <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">✓</div>
+      <div><div class="v">${fa((logins || {}).succeeded || 0)}</div><div class="l">ورود موفق</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(239,68,68,.16);color:#f87171">✗</div>
+      <div><div class="v">${fa((logins || {}).failed || 0)}</div><div class="l">ورود ناموفق</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#7aa2ff">🌐</div>
+      <div><div class="v">${fa((logins || {}).unique_ips || 0)}</div><div class="l">آدرس IP یکتا</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(139,92,246,.16);color:#c4b5fd">👁</div>
+      <div><div class="v">${(logins || {}).scope === 'self' ? 'خودم' : 'همه'}</div>
+      <div class="l">دامنه نمایش</div></div></div>
+  </div>` : ''}
+  <div class="card"><div class="card-h"><h2>حسابرسی سامانه</h2>
+    <div class="d">عملیات کاربران و سابقه ورود، به‌همراه آدرس IP و MAC ثبت می‌شود.</div>
+    <span class="sp"></span>
+    ${AuditUI.tab === 'logins'
+      ? '<button class="btn sm ghost" data-act="login-export">⬇ خروجی CSV</button>' : ''}
+  </div>
+    <div class="pill-tabs mb">${tabs}</div>
+    ${AuditUI.tab === 'logins' ? `<div class="alert info"><span class="ic">ℹ️</span><div>
+      ${esc((logins || {}).mac_note || '')}</div></div>` : ''}
+    ${AuditUI.tab === 'actions' ? `<div class="tbl-wrap" style="max-height:620px">
+      <table class="tbl"><thead><tr>
+        <th>زمان</th><th>کاربر</th><th>عملیات</th><th>هدف</th><th>جزئیات</th>
+        <th>آدرس IP</th><th>آدرس MAC</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7" class="empty">رویدادی ثبت نشده است</td></tr>'}</tbody>
+      </table></div>`
+      : `<div class="tbl-wrap" style="max-height:620px"><table class="tbl"><thead><tr>
+        <th>زمان</th><th>نام کاربری</th><th>نتیجه</th><th>آدرس IP</th><th>آدرس MAC</th>
+        <th>دلیل</th><th>عامل کاربری</th></tr></thead>
+      <tbody>${loginRows || '<tr><td colspan="7" class="empty">سابقه‌ای ثبت نشده است</td></tr>'}</tbody>
+      </table></div>`}
+  </div>`;
 };
 
 /* ============================ کاربران و تنظیمات ============================ */
@@ -628,6 +863,7 @@ Views.settings = async () => {
       F.num('', 'تعداد نسخه‌های نگه‌داری‌شده', {
         value: s.snapshot_retention || 50, min: 5, max: 1000, disabled: !isAdmin }))}
   </div>
+  ${await renderRoleManager()}
   <div class="card"><div class="card-h"><h2>حساب کاربری من</h2>
     <div class="d">${esc(State.user.full_name || State.user.username)} — نقش:
       ${esc({ admin: 'مدیر', operator: 'اپراتور', viewer: 'بیننده' }[State.user.role])}</div></div>
@@ -652,6 +888,46 @@ Views.settings = async () => {
       Cisco Catalyst Hardening Guide و معماری Cisco IBNS 2.0.</div></div>
   </div>`;
 };
+
+/* ---------- مدیریت نقش دستگاه‌های متصل به پورت ---------- */
+async function renderRoleManager() {
+  const data = await apiTry('/api/port-roles', {}, null);
+  const roles = (data && data.items) || [];
+  State.portRoles = roles;
+  const isAdmin = State.user.role === 'admin';
+
+  const cards = roles.map((r) => `
+    <div class="list-item" style="border-right:4px solid ${attr(r.color)}">
+      <div style="font-size:20px;width:34px;text-align:center">${esc(r.icon || '●')}</div>
+      <div>
+        <div class="ttl">${esc(r.title)}
+          ${r.builtin ? '<span class="badge info">پیش‌فرض</span>' : ''}</div>
+        <div class="sub">${esc(r.description || '')}</div>
+        <div class="sub mono fs-s">${esc(r.key)}
+          ${r.vlan ? ` · VLAN ${fa(r.vlan)}` : ''}
+          ${r.zt_policy ? ` · ${esc(r.zt_policy)}` : ''}
+          ${r.ps_maximum ? ` · حداکثر ${fa(r.ps_maximum)} MAC` : ''}
+          ${r.dhcp_exclude ? ' · بدون DHCP' : ''}</div>
+      </div>
+      <span class="sp"></span>
+      <span class="badge ${r.usage ? 'accent' : 'info'}">${fa(r.usage || 0)} پورت</span>
+      <span style="width:26px;height:26px;border-radius:7px;background:${attr(r.color)}"
+        title="${attr(r.color)}"></span>
+      ${isAdmin ? `<button class="btn sm ghost" data-act="role-edit"
+          data-key="${attr(r.key)}">ویرایش</button>` : ''}
+      ${isAdmin && !r.builtin ? `<button class="btn sm danger" data-act="role-del"
+          data-key="${attr(r.key)}">حذف</button>` : ''}
+    </div>`).join('');
+
+  return `<div class="card"><div class="card-h"><h2>نقش دستگاه‌های متصل به پورت</h2>
+    <div class="d">نوع دستگاه پشت هر پورت (مثل POS یا رادیولوژی) با رنگ اختصاصی،
+      در نمای کلی پورت‌ها نمایش داده می‌شود.</div>
+    <span class="sp"></span>
+    ${isAdmin ? '<button class="btn sm primary" data-act="role-new">+ نقش جدید</button>' : ''}
+  </div>
+  ${isAdmin ? '' : '<div class="alert info"><span class="ic">ℹ️</span><div>تنها مدیران می‌توانند نقش‌ها را تغییر دهند.</div></div>'}
+  <div class="grid g2">${cards}</div></div>`;
+}
 
 function noDevice() {
   return `<div class="card"><div class="empty">

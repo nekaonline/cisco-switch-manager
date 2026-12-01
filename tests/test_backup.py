@@ -5,7 +5,8 @@ import unittest
 
 os.environ.setdefault("CSM_DATA_DIR", tempfile.mkdtemp(prefix="csm-test-"))
 
-from app import backup, db  # noqa: E402
+from app import backup, db
+from app import validators as V
 
 SAMPLE = """!
 hostname SW-TEST
@@ -146,7 +147,7 @@ class TestBundle(unittest.TestCase):
         self.assertTrue(parsed["manifest"]["devices"][0].get("intent_file"))
 
     def test_read_rejects_non_zip(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(V.ValidationError):
             backup.read_bundle(b"not a zip file at all")
 
 

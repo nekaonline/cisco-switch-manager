@@ -20,6 +20,7 @@ SECTIONS = [
     ("security", "سخت‌سازی امنیتی"),
     ("aaa", "AAA و 802.1X"),
     ("zero_trust", "سیاست‌های Zero-Trust"),
+    ("external_access", "دسترسی از خارج از شبکه"),
     ("routing", "مسیریابی لایه ۳"),
     ("monitoring", "لاگ و پایش"),
     ("qos", "کیفیت سرویس (QoS)"),
@@ -145,7 +146,9 @@ DEFAULT_INTENT: dict[str, Any] = {
     "dhcp": {
         "server_enabled": False,
         "pools": [],                     # [{name, network, mask, gateway, dns, ...}]
-        "excluded": [],                  # [{start, end}]
+        "excluded": [],                  # [{start, end}] — آدرس‌های مستثنی از Pool
+        "excluded_ports": [],            # پورت‌هایی که DHCP روی آن‌ها مسدود است
+        "exclude_acl_name": "ACL-NO-DHCP",
         "relay": {"enabled": False, "helpers": [], "per_vlan": {}},
         "snooping": {
             "enabled": True,
@@ -265,6 +268,18 @@ DEFAULT_INTENT: dict[str, Any] = {
         "protected_ports": [],
         "isolation_vlan": 0,
     },
+    # ------------------------------------------- دسترسی از خارج از شبکه سوئیچ
+    "external_access": {
+        "enabled": False,
+        "acl_name": "ACL-EXTERNAL-IN",
+        "apply_to": "uplink",            # uplink | svi | both
+        "svi_vlans": [],                 # اگر apply_to شامل svi باشد
+        "default_action": "deny",
+        "log_denied": True,
+        "allow_established": True,
+        "allow_icmp_echo_reply": True,
+        "sources": [],                   # [{cidr, description, destination, protocol, port, enabled}]
+    },
     # ------------------------------------------------------------- مسیریابی
     "routing": {
         "ip_routing": False,
@@ -337,6 +352,75 @@ def normalize(intent: dict | None) -> dict:
     return deep_merge(DEFAULT_INTENT, intent or {})
 
 
+# ---------------------------------------------- پایه مشترک بسته‌های امنیتی
+# این مقادیر در هر سه بسته یکسان‌اند و برای پرهیز از تکرار جدا شده‌اند.
+_BASE_HARDENING: dict[str, Any] = {
+    "system": {
+        "service_password_encryption": True,
+        "service_timestamps": True,
+        "password_min_length": 10,
+        "secret_algorithm": "sha256",
+        "http_server": False,
+        "https_server": False,
+        "no_ip_domain_lookup": True,
+        "tcp_keepalives": True,
+    },
+    "management": {
+        "telnet_enabled": False,
+        "ssh": {"enabled": True, "version": 2, "key_modulus": 2048,
+                "strong_ciphers": True},
+        "vty": {"exec_timeout": 10},
+        "console": {"exec_timeout": 10},
+        "aux_disabled": True,
+    },
+    "stp": {"mode": "rapid-pvst", "bpduguard_default": True},
+    "monitoring": {
+        "logging": {"enabled": True},
+        "archive": {"enabled": True, "hidekeys": True},
+    },
+    "security": {"login_block": {"enabled": True}},
+}
+
+# افزوده‌های سطح «سخت‌شده» که در بسته اعتماد صفر هم تکرار می‌شوند
+_L2_HARDENING: dict[str, Any] = {
+    "system": {
+        "no_service_pad": True,
+        "ntp": {"enabled": True, "authenticate": True},
+    },
+    "management": {
+        "ssh": {"key_modulus": 4096, "dh_min_size": 2048},
+    },
+    "vlans": {"vtp_mode": "transparent", "shutdown_vlan1": True},
+    "stp": {
+        "loopguard_default": True,
+        "bpdufilter_default": False,
+        "udld": {"enabled": True, "mode": "aggressive"},
+        "errdisable_recovery": {"enabled": True},
+    },
+    "monitoring": {"archive": {"notify_syslog": True}},
+    "security": {
+        "dhcp_snooping": True, "dynamic_arp_inspection": True,
+        "ip_source_guard": True, "port_security": True, "storm_control": True,
+        "control_plane_policing": True, "unused_ports_shutdown": True,
+        "ipv6_hardening": True,
+        "snmp": {"version": "v3", "disable_v1v2": True},
+    },
+    "dhcp": {
+        "snooping": {"enabled": True, "option82": False, "verify_mac": True},
+        "arp_inspection": {"enabled": True},
+        "ip_source_guard": {"enabled": True},
+    },
+}
+
+
+def _package_patch(*layers: dict[str, Any]) -> dict[str, Any]:
+    """ترکیب لایه‌های مشترک و اختصاصی یک بسته امنیتی."""
+    out: dict[str, Any] = {}
+    for layer in layers:
+        out = deep_merge(out, layer)
+    return out
+
+
 # ------------------------------------------------------------ بسته‌های امنیتی
 SECURITY_PACKAGES: dict[str, dict[str, Any]] = {
     "baseline": {
@@ -352,29 +436,12 @@ SECURITY_PACKAGES: dict[str, dict[str, Any]] = {
             "ارسال لاگ به Syslog و Archive پیکربندی",
             "BPDU Guard روی پورت‌های دسترسی",
         ],
-        "patch": {
-            "system": {
-                "service_password_encryption": True, "service_timestamps": True,
-                "password_min_length": 10, "secret_algorithm": "sha256",
-                "http_server": False, "https_server": False,
-                "no_ip_domain_lookup": True, "tcp_keepalives": True,
-            },
-            "management": {
-                "telnet_enabled": False,
-                "ssh": {"enabled": True, "version": 2, "key_modulus": 2048,
-                        "strong_ciphers": True},
-                "vty": {"exec_timeout": 10}, "console": {"exec_timeout": 10},
-                "aux_disabled": True,
-            },
-            "stp": {"mode": "rapid-pvst", "bpduguard_default": True},
-            "monitoring": {"logging": {"enabled": True},
-                           "archive": {"enabled": True, "hidekeys": True}},
+        "patch": _package_patch(_BASE_HARDENING, {
             "security": {
                 "package": "baseline", "dhcp_snooping": False,
                 "dynamic_arp_inspection": False, "ip_source_guard": False,
                 "port_security": False, "storm_control": False,
                 "control_plane_policing": False, "dot1x": False,
-                "login_block": {"enabled": True},
             },
             "dhcp": {
                 "snooping": {"enabled": False},
@@ -383,7 +450,7 @@ SECURITY_PACKAGES: dict[str, dict[str, Any]] = {
             },
             "aaa": {"enabled": False, "dot1x": {"enabled": False}},
             "zero_trust": {"enabled": False},
-        },
+        }),
     },
     "hardened": {
         "title": "سخت‌شده (Hardened)",
@@ -399,49 +466,11 @@ SECURITY_PACKAGES: dict[str, dict[str, Any]] = {
             "NTP احرازهویت‌شده و Control-Plane Policing",
             "خاموش‌سازی پورت‌های بلااستفاده در VLAN سیاه‌چاله",
         ],
-        "patch": {
-            "system": {
-                "service_password_encryption": True, "service_timestamps": True,
-                "password_min_length": 10, "secret_algorithm": "sha256",
-                "http_server": False, "https_server": False,
-                "no_ip_domain_lookup": True, "tcp_keepalives": True,
-                "no_service_pad": True,
-                "ntp": {"enabled": True, "authenticate": True},
-            },
-            "management": {
-                "telnet_enabled": False,
-                "ssh": {"enabled": True, "version": 2, "key_modulus": 4096,
-                        "strong_ciphers": True, "dh_min_size": 2048},
-                "vty": {"exec_timeout": 10}, "console": {"exec_timeout": 10},
-                "aux_disabled": True,
-            },
-            "vlans": {"vtp_mode": "transparent", "shutdown_vlan1": True},
-            "stp": {
-                "mode": "rapid-pvst", "bpduguard_default": True,
-                "loopguard_default": True, "bpdufilter_default": False,
-                "udld": {"enabled": True, "mode": "aggressive"},
-                "errdisable_recovery": {"enabled": True},
-            },
-            "monitoring": {"logging": {"enabled": True},
-                           "archive": {"enabled": True, "hidekeys": True,
-                                       "notify_syslog": True}},
-            "security": {
-                "package": "hardened", "dhcp_snooping": True,
-                "dynamic_arp_inspection": True, "ip_source_guard": True,
-                "port_security": True, "storm_control": True,
-                "control_plane_policing": True, "unused_ports_shutdown": True,
-                "ipv6_hardening": True, "dot1x": False,
-                "login_block": {"enabled": True},
-                "snmp": {"version": "v3", "disable_v1v2": True},
-            },
-            "dhcp": {
-                "snooping": {"enabled": True, "option82": False, "verify_mac": True},
-                "arp_inspection": {"enabled": True},
-                "ip_source_guard": {"enabled": True},
-            },
+        "patch": _package_patch(_BASE_HARDENING, _L2_HARDENING, {
+            "security": {"package": "hardened", "dot1x": False},
             "aaa": {"enabled": False, "dot1x": {"enabled": False}},
             "zero_trust": {"enabled": False},
-        },
+        }),
     },
     "zero-trust": {
         "title": "اعتماد صفر (Zero-Trust)",
@@ -457,47 +486,16 @@ SECURITY_PACKAGES: dict[str, dict[str, Any]] = {
             "پورت‌های محافظت‌شده و جداسازی ترافیک کاربران",
             "ثبت کامل رویدادهای احراز هویت",
         ],
-        "patch": {
-            "system": {
-                "service_password_encryption": True, "service_timestamps": True,
-                "password_min_length": 12, "secret_algorithm": "scrypt",
-                "http_server": False, "https_server": False,
-                "no_ip_domain_lookup": True, "tcp_keepalives": True,
-                "no_service_pad": True,
-                "ntp": {"enabled": True, "authenticate": True},
-            },
+        "patch": _package_patch(_BASE_HARDENING, _L2_HARDENING, {
+            "system": {"password_min_length": 12, "secret_algorithm": "scrypt"},
             "management": {
-                "telnet_enabled": False,
-                "ssh": {"enabled": True, "version": 2, "key_modulus": 4096,
-                        "strong_ciphers": True, "dh_min_size": 2048,
-                        "auth_retries": 2},
+                "ssh": {"auth_retries": 2},
                 "vty": {"exec_timeout": 5}, "console": {"exec_timeout": 5},
-                "aux_disabled": True,
             },
-            "vlans": {"vtp_mode": "transparent", "shutdown_vlan1": True},
-            "stp": {
-                "mode": "rapid-pvst", "bpduguard_default": True,
-                "loopguard_default": True, "bpdufilter_default": False,
-                "udld": {"enabled": True, "mode": "aggressive"},
-                "errdisable_recovery": {"enabled": True},
-            },
-            "monitoring": {"logging": {"enabled": True},
-                           "archive": {"enabled": True, "hidekeys": True,
-                                       "notify_syslog": True}},
             "security": {
-                "package": "zero-trust", "dhcp_snooping": True,
-                "dynamic_arp_inspection": True, "ip_source_guard": True,
-                "port_security": True, "storm_control": True,
-                "control_plane_policing": True, "unused_ports_shutdown": True,
-                "ipv6_hardening": True, "dot1x": True,
+                "package": "zero-trust", "dot1x": True,
                 "root_guard_on_access": True,
                 "login_block": {"enabled": True, "attempts": 3, "block_for": 600},
-                "snmp": {"version": "v3", "disable_v1v2": True},
-            },
-            "dhcp": {
-                "snooping": {"enabled": True, "option82": False, "verify_mac": True},
-                "arp_inspection": {"enabled": True},
-                "ip_source_guard": {"enabled": True},
             },
             "aaa": {
                 "enabled": True, "new_model": True, "method": "ibns2",
@@ -506,7 +504,7 @@ SECURITY_PACKAGES: dict[str, dict[str, Any]] = {
                           "host_mode": "multi-domain"},
             },
             "zero_trust": {"enabled": True, "default_action": "deny"},
-        },
+        }),
     },
 }
 
