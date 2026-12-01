@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: بررسی کد و آزمون API
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: نصب Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: نصب وابستگی‌ها
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ruff
+
+      - name: بررسی سبک و خطاهای ایستا
+        run: ruff check app/ --select E9,F63,F7,F82,F401,F841
+
+      - name: بررسی نحو جاوااسکریپت
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: for f in web/js/*.js; do node --check "$f"; done
+
+      - name: آزمون واحد موتور تولید و تحلیل
+        run: python -m unittest discover -s tests -v
+
+      - name: راه‌اندازی سامانه و آزمون دودی API
+        run: |
+          CSM_DATA_DIR=/tmp/csm-ci python -m uvicorn app.main:app \
+            --host 127.0.0.1 --port 8099 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8099/healthz && break || sleep 1
+          done
+          chmod +x docs/api-smoke-test.sh
+          ./docs/api-smoke-test.sh http://127.0.0.1:8099

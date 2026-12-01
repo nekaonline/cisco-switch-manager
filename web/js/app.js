@@ -236,10 +236,19 @@ async function loadDevices() {
   const res = await apiTry('/api/devices', {}, null);
   State.devices = (res && res.items) || [];
   const sel = document.getElementById('deviceSelect');
+  // نام دستگاه به‌تنهایی در لیست می‌آید؛ آدرس زیر آن نشان داده می‌شود تا در
+  // عرض محدود نوار کناری بریده نشود.
   sel.innerHTML = State.devices.length
     ? State.devices.map((d) =>
-      `<option value="${d.id}" ${d.id === State.deviceId ? 'selected' : ''}>${esc(d.name)}${d.host ? ' · ' + esc(d.host) : ''}</option>`).join('')
+      `<option value="${d.id}" ${d.id === State.deviceId ? 'selected' : ''}>${esc(d.name)}</option>`).join('')
     : '<option value="">— دستگاهی ثبت نشده —</option>';
+  const meta = document.getElementById('deviceMeta');
+  if (meta) {
+    const active = State.devices.find((d) => d.id === State.deviceId);
+    meta.textContent = active
+      ? (active.host ? `${active.host}${active.site ? ' · ' + active.site : ''}` : 'حالت برون‌خط')
+      : '';
+  }
 }
 
 async function loadIntent() {
@@ -262,6 +271,13 @@ async function selectDevice(id, nav = true) {
   if (State.deviceId) await loadIntent();
   const sel = document.getElementById('deviceSelect');
   if (sel) sel.value = String(State.deviceId || '');
+  const meta = document.getElementById('deviceMeta');
+  if (meta) {
+    const active = State.devices.find((d) => d.id === State.deviceId);
+    meta.textContent = active
+      ? (active.host ? `${active.host}${active.site ? ' · ' + active.site : ''}` : 'حالت برون‌خط')
+      : '';
+  }
   if (nav) await navigate(State.view);
 }
 
