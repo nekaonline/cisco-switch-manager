@@ -191,16 +191,21 @@ class SwitchSession:
         به پرسش «ذخیره شود؟» پاسخ no داده می‌شود تا در صورت reload، دستگاه به
         پیکربندی ذخیره‌شده قبلی برگردد.
         """
-        out = self.conn.send_command_timing(f"reload in {minutes}", read_timeout=30)
+        last = self.conn.send_command_timing(f"reload in {minutes}", read_timeout=30)
+        transcript = last
+        # فقط آخرین پاسخ بررسی می‌شود؛ بررسی خروجی انباشته باعث ارسال
+        # پاسخ‌های تکراری و بی‌مورد به دستگاه می‌شد.
         for _ in range(4):
-            low = out.lower()
+            low = last.lower()
             if "yes/no" in low or "save?" in low or "[yes]" in low:
-                out += self.conn.send_command_timing("no", read_timeout=20)
+                reply = "no"
             elif "confirm" in low or "proceed" in low:
-                out += self.conn.send_command_timing("\n", read_timeout=20)
+                reply = "\n"
             else:
                 break
-        return out.strip()[-500:]
+            last = self.conn.send_command_timing(reply, read_timeout=20)
+            transcript += last
+        return transcript.strip()[-500:]
 
 
 def extract_cli_errors(output: str) -> list[str]:
