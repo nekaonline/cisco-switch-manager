@@ -37,7 +37,7 @@ const NAV = [
     group: 'خروجی و مدیریت', items: [
       { id: 'preview', title: 'پیکربندی تولیدشده', icon: 'code' },
       { id: 'reports', title: 'گزارش‌های مدیریتی', icon: 'report' },
-      { id: 'snapshots', title: 'نسخه‌ها و پشتیبان', icon: 'history' },
+      { id: 'snapshots', title: 'پشتیبان‌گیری و بازیابی', icon: 'history' },
       { id: 'audit', title: 'حسابرسی سامانه', icon: 'audit' },
       { id: 'users', title: 'کاربران', icon: 'users', adminOnly: true },
       { id: 'settings', title: 'تنظیمات', icon: 'settings' },
@@ -53,7 +53,7 @@ const PAGE_META = {
   scan: ['اسکن امنیتی', 'ارزیابی ریسک و یافته‌های امنیتی'],
   preview: ['پیکربندی تولیدشده', 'خروجی نهایی دستورهای IOS'],
   reports: ['گزارش‌های مدیریتی', 'گزارش‌های آماده چاپ'],
-  snapshots: ['نسخه‌ها و پشتیبان', 'تاریخچه پیکربندی دستگاه'],
+  snapshots: ['پشتیبان‌گیری و بازیابی', 'ذخیره، مقایسه و بازگردانی پیکربندی دستگاه'],
   audit: ['حسابرسی سامانه', 'رویدادهای کاربران سامانه'],
   users: ['کاربران', 'مدیریت دسترسی‌ها'],
   settings: ['تنظیمات', 'پیکربندی سامانه و حساب کاربری'],
@@ -325,7 +325,36 @@ document.addEventListener('change', async (ev) => {
   if (ev.target.id === 'portRoleFilter') {
     syncFormToState(); PortsUI.roleFilter = ev.target.value; rerenderSection();
   }
+  if (ev.target.id === 'backupKindFilter') {
+    BackupUI.filterKind = ev.target.value; await navigate('snapshots');
+  }
+  const cmp = ev.target.closest('[data-cmp]');
+  if (cmp) { toggleCompare(Number(cmp.getAttribute('data-cmp')), cmp.checked); }
 });
+
+/** انتخاب حداکثر دو نسخه برای مقایسه؛ انتخاب سوم، قدیمی‌ترین را جایگزین می‌کند. */
+function toggleCompare(id, checked) {
+  if (!checked) {
+    if (BackupUI.left === id) BackupUI.left = null;
+    if (BackupUI.right === id) BackupUI.right = null;
+  } else if (BackupUI.left === null) {
+    BackupUI.left = id;
+  } else if (BackupUI.right === null) {
+    BackupUI.right = id;
+  } else {
+    BackupUI.left = BackupUI.right;
+    BackupUI.right = id;
+  }
+  document.querySelectorAll('[data-cmp]').forEach((box) => {
+    const bid = Number(box.getAttribute('data-cmp'));
+    const on = bid === BackupUI.left || bid === BackupUI.right;
+    box.checked = on;
+    const row = box.closest('tr');
+    if (row) row.classList.toggle('sel', on);
+  });
+  const btn = document.querySelector('[data-act="snap-compare"]');
+  if (btn) btn.disabled = !(BackupUI.left && BackupUI.right);
+}
 
 document.addEventListener('input', (ev) => {
   if (ev.target.id === 'portSearch') {
@@ -442,6 +471,27 @@ async function handleAction(action, el, ev) {
         }, true, 'حذف قطعی');
       break;
     }
+
+    /* ---------- پشتیبان‌گیری و بازگردانی ---------- */
+    case 'backup-now': await backupNow(); break;
+    case 'backup-export':
+      window.open(`/api/devices/${State.deviceId}/backup/export`, '_blank'); break;
+    case 'backup-export-all':
+      window.open('/api/backup/export-all', '_blank'); break;
+    case 'backup-import': openBundleImport(); break;
+    case 'backup-run-all': await runBackupAll(); break;
+    case 'sched-save': await saveSchedule(); break;
+    case 'snap-restore': await openRestore(Number(el.getAttribute('data-id'))); break;
+    case 'snap-pin': {
+      const id = Number(el.getAttribute('data-id'));
+      const pinned = el.getAttribute('data-pinned') === '1';
+      const r = await apiTry(`/api/snapshots/${id}/pin`,
+        { method: 'POST', body: { pinned: !pinned } }, 'در حال ذخیره…');
+      if (r) { toast(r.pinned ? 'نسخه سنجاق شد.' : 'سنجاق برداشته شد.', 'ok'); await navigate('snapshots'); }
+      break;
+    }
+    case 'snap-compare': await compareSnapshots(); break;
+    case 'cmp-close': BackupUI.compare = null; await navigate('snapshots'); break;
 
     /* ---------- نسخه‌ها ---------- */
     case 'snap-view': await viewSnapshot(Number(el.getAttribute('data-id'))); break;
@@ -759,11 +809,211 @@ async function buildRemediation() {
 async function viewSnapshot(id) {
   const res = await apiTry(`/api/snapshots/${id}`, {}, 'در حال بارگذاری…');
   if (!res) return;
-  openModal(`نسخه ${res.label || '#' + id} — ${dateFa(res.created_at)}`,
-    `<div class="code">${highlight(res.raw_config)}</div>`,
+  const integ = res.integrity || {};
+  const badge = integ.status === 'valid'
+    ? `<div class="alert ok"><span class="ic">✅</span><div>
+        اثرانگشت SHA-256 تأیید شد — محتوای این نسخه دست‌نخورده است.<br>
+        <span class="mono fs-s">${esc(res.checksum || '')}</span></div></div>`
+    : integ.status === 'mismatch'
+      ? `<div class="alert danger"><span class="ic">⛔</span><div>${esc(integ.message)}</div></div>`
+      : `<div class="alert info"><span class="ic">ℹ️</span><div>${esc(integ.message || '')}</div></div>`;
+  openModal(`${res.kind_fa || ''} — ${res.label || '#' + id} — ${dateFa(res.created_at)}`,
+    badge + `<div class="code">${highlight(res.raw_config)}</div>`,
     [{ text: '📋 کپی', cls: 'primary', onClick: () => copyText(res.raw_config) },
      { text: '⬇ دانلود', onClick: () => download(`config-${id}.cfg`, res.raw_config) },
+     { text: '↩ بازگردانی روی دستگاه', cls: 'ok', onClick: () => { closeModal(); openRestore(id); } },
      { text: 'بستن', cls: 'ghost' }], true);
+}
+
+/* ---------- پشتیبان‌گیری ---------- */
+async function backupNow() {
+  if (!requireEdit()) return;
+  openModal('پشتیبان‌گیری از دستگاه', `
+    <div class="alert info"><span class="ic">💾</span><div>
+      سامانه از طریق SSH به دستگاه وصل می‌شود و <code class="mono">running-config</code>
+      و در صورت امکان <code class="mono">startup-config</code> را ذخیره می‌کند.
+      برای هر نسخه یک اثرانگشت SHA-256 ثبت می‌شود.</div></div>
+    <div class="field"><label>برچسب پشتیبان</label>
+      <input type="text" id="bkLabel" placeholder="مثلاً: پیش از تغییرات VLAN"></div>
+    <label class="switch"><input type="checkbox" id="bkStartup" checked>
+      <span class="track"></span><span class="lbl">پشتیبان از startup-config هم گرفته شود</span></label>
+    <div style="height:10px"></div>
+    <label class="switch"><input type="checkbox" id="bkPinned">
+      <span class="track"></span><span class="lbl">سنجاق شود
+        <small>در پاک‌سازی خودکار حذف نخواهد شد</small></span></label>`,
+    [{
+      text: '💾 شروع پشتیبان‌گیری', cls: 'primary', onClick: async () => {
+        const body = {
+          label: document.getElementById('bkLabel').value,
+          include_startup: document.getElementById('bkStartup').checked,
+          pinned: document.getElementById('bkPinned').checked,
+        };
+        closeModal();
+        const res = await apiTry(`/api/devices/${State.deviceId}/backup`,
+          { method: 'POST', body }, 'در حال اتصال و پشتیبان‌گیری…');
+        if (!res) return;
+        const kinds = res.snapshots.map((s) =>
+          `${s.kind === 'startup' ? 'startup' : 'running'} (${fa(s.lines)} خط)`).join(' و ');
+        toast(`پشتیبان ذخیره شد: ${kinds}`, 'ok', 'پشتیبان‌گیری موفق');
+        if (res.removed) toast(`${fa(res.removed)} نسخه قدیمی طبق سیاست نگه‌داری پاک شد.`, 'info');
+        await navigate('snapshots');
+      }
+    }, { text: 'انصراف', cls: 'ghost' }]);
+}
+
+async function runBackupAll() {
+  if (!requireEdit()) return;
+  confirmBox('پشتیبان‌گیری از همه دستگاه‌ها',
+    'سامانه به تمام دستگاه‌های دارای آدرس و اعتبارنامه وصل می‌شود و از هرکدام پشتیبان می‌گیرد. بسته به تعداد دستگاه‌ها ممکن است طول بکشد.',
+    async () => {
+      const res = await apiTry('/api/backup/run-now', { method: 'POST', body: {} },
+        'در حال پشتیبان‌گیری از همه دستگاه‌ها…');
+      if (!res) return;
+      toast(res.summary, res.failed ? 'warn' : 'ok', 'پشتیبان‌گیری گروهی');
+      if (res.details && res.details.length) {
+        openModal('جزئیات پشتیبان‌گیری گروهی',
+          `<div class="alert warn"><span class="ic">⚠️</span><div>${esc(res.summary)}</div></div>
+           <div class="code">${esc(res.details.join('\n'))}</div>`,
+          [{ text: 'بستن', cls: 'ghost' }], true);
+      }
+      await navigate('snapshots');
+    });
+}
+
+async function saveSchedule() {
+  if (!requireEdit()) return;
+  const body = {
+    auto_backup_enabled: document.getElementById('schedEnabled').checked,
+    auto_backup_hours: Number(document.getElementById('schedHours').value),
+    snapshot_retention: Number(document.getElementById('schedRetention').value),
+  };
+  const res = await apiTry('/api/settings', { method: 'PUT', body }, 'در حال ذخیره…');
+  if (res) { toast('تنظیمات زمان‌بند ذخیره شد.', 'ok'); await navigate('snapshots'); }
+}
+
+function openBundleImport() {
+  if (!requireEdit()) return;
+  openModal('درون‌ریزی بسته پشتیبان', `
+    <div class="alert info"><span class="ic">📥</span><div>
+      فایل ZIP تولیدشده توسط «برون‌بری بسته» را انتخاب کنید. نسخه‌های تکراری
+      (بر اساس اثرانگشت) دوباره افزوده نمی‌شوند و نسخه‌های خراب رد می‌شوند.
+      نسخه‌ها برای <b>دستگاه فعال فعلی</b> ثبت می‌شوند.</div></div>
+    <div class="field"><label>فایل بسته (ZIP)</label>
+      <input type="file" id="bundleFile" accept=".zip"></div>`,
+    [{
+      text: 'درون‌ریزی', cls: 'primary', onClick: async () => {
+        const f = document.getElementById('bundleFile').files[0];
+        if (!f) { toast('فایلی انتخاب نشده است.', 'warn'); return; }
+        const fd = new FormData();
+        fd.append('file', f);
+        busy(true, 'در حال خواندن بسته…');
+        try {
+          const res = await api(`/api/devices/${State.deviceId}/backup/import`,
+            { method: 'POST', body: fd });
+          closeModal();
+          toast(`${fa(res.imported)} نسخه افزوده شد · ${fa(res.skipped)} تکراری · `
+            + `${fa(res.corrupted)} خراب`, res.corrupted ? 'warn' : 'ok', 'درون‌ریزی');
+          await navigate('snapshots');
+        } catch (err) { toast(err.message, 'err'); } finally { busy(false); }
+      }
+    }, { text: 'انصراف', cls: 'ghost' }]);
+}
+
+async function compareSnapshots() {
+  const res = await apiTry(`/api/devices/${State.deviceId}/snapshots/compare`,
+    { method: 'POST', body: { left: BackupUI.left, right: BackupUI.right } },
+    'در حال مقایسه…');
+  if (!res) return;
+  BackupUI.compare = res;
+  await navigate('snapshots');
+}
+
+/* ---------- بازگردانی ---------- */
+async function openRestore(snapshotId) {
+  if (!requireEdit()) return;
+  const dev = State.devices.find((d) => d.id === State.deviceId) || {};
+  if (!dev.host) { toast('برای بازگردانی، آدرس دستگاه لازم است.', 'warn'); return; }
+
+  const pv = await apiTry(`/api/snapshots/${snapshotId}/restore/preview`,
+    { method: 'POST', body: {} }, 'در حال تحلیل نسخه…');
+  if (!pv) return;
+
+  const integ = pv.integrity || {};
+  const changed = (pv.diff || []).filter((d) => d.type !== 'same');
+  openModal(`بازگردانی نسخه #${fa(snapshotId)} روی ${dev.name}`, `
+    ${integ.status === 'mismatch'
+      ? `<div class="alert danger"><span class="ic">⛔</span><div>${esc(integ.message)}
+         <br>بازگردانی این نسخه مجاز نیست.</div></div>`
+      : `<div class="alert ok"><span class="ic">✅</span><div>${esc(integ.message || 'نسخه سالم است.')}</div></div>`}
+    <div class="alert warn"><span class="ic">⚠️</span><div>
+      پیش از بازگردانی، نسخه فعلی دستگاه به‌صورت خودکار و <b>سنجاق‌شده</b> ذخیره می‌شود
+      تا در صورت نیاز بتوانید برگردید.</div></div>
+    ${(pv.warnings || []).length ? `<div class="alert warn"><span class="ic">📌</span><div>
+      ${pv.warnings.map((w) => '• ' + esc(w)).join('<br>')}</div></div>` : ''}
+    <div class="grid g3 mb">
+      <div class="list-item"><div><div class="ttl">${fa(pv.total)}</div>
+        <div class="sub">دستور ارسالی</div></div></div>
+      <div class="list-item"><div><div class="ttl">${fa((pv.interfaces || []).length)}</div>
+        <div class="sub">اینترفیس متأثر</div></div></div>
+      <div class="list-item"><div><div class="ttl">${fa(changed.length)}</div>
+        <div class="sub">تفاوت با وضعیت فعلی</div></div></div>
+    </div>
+    <div class="grid g2">
+      <div class="field"><label>حالت بازگردانی</label>
+        <select id="rsMode">
+          <option value="merge">ادغام — ارسال دستورهای پشتیبان (پیش‌فرض)</option>
+          <option value="replace">جایگزینی کامل — configure replace (نیازمند SCP)</option>
+        </select>
+        <div class="help">در حالت «ادغام»، پیکربندی‌هایی که بعداً اضافه شده‌اند حذف
+          نمی‌شوند. برای بازگشت دقیق به وضعیت پشتیبان، «جایگزینی کامل» را انتخاب کنید
+          (روی سوئیچ باید <code class="mono">ip scp server enable</code> فعال باشد).</div></div>
+      <div class="field"><label>شبکه ایمن بازگشت</label>
+        <select id="rsSafety">
+          <option value="5" selected>reload in 5 دقیقه</option>
+          <option value="10">reload in 10 دقیقه</option>
+          <option value="0">بدون بازگشت خودکار</option>
+        </select>
+        <div class="help">اگر پس از بازگردانی ارتباط قطع شود، دستگاه خودکار به
+          پیکربندی ذخیره‌شده قبلی برمی‌گردد.</div></div>
+    </div>
+    <label class="switch"><input type="checkbox" id="rsSave" checked>
+      <span class="track"></span><span class="lbl">ذخیره در startup-config پس از موفقیت</span></label>
+    ${changed.length ? `<div class="sec-divider">تفاوت با وضعیت فعلی دستگاه</div>
+      ${renderDiff(changed.slice(0, 300))}` : ''}
+    <div class="field mt"><label>برای تأیید، عبارت <b class="mono">RESTORE</b> را بنویسید</label>
+      <input type="text" id="rsConfirm" class="mono" placeholder="RESTORE"></div>`,
+    [{
+      text: '↩ بازگردانی نهایی', cls: 'danger', onClick: async () => {
+        if (integ.status === 'mismatch') { toast('نسخه معیوب است.', 'err'); return; }
+        if (document.getElementById('rsConfirm').value.trim().toUpperCase() !== 'RESTORE') {
+          toast('عبارت تأیید نادرست است.', 'warn'); return;
+        }
+        const body = {
+          confirm: true,
+          mode: document.getElementById('rsMode').value,
+          safety_reload: Number(document.getElementById('rsSafety').value),
+          save: document.getElementById('rsSave').checked,
+        };
+        closeModal();
+        const res = await apiTry(`/api/snapshots/${snapshotId}/restore`,
+          { method: 'POST', body }, 'در حال بازگردانی روی دستگاه — قطع نکنید…');
+        if (!res) return;
+        if (res.errors && res.errors.length) {
+          openModal('بازگردانی با خطا همراه بود', `
+            <div class="alert danger"><span class="ic">⛔</span><div>
+              دستگاه برخی دستورها را نپذیرفت. نسخه پیش از بازگردانی با شناسه
+              <b>#${fa(res.rollback_snapshot_id)}</b> ذخیره شده است.</div></div>
+            <div class="code">${highlight(res.errors.join('\n'))}</div>`,
+            [{ text: 'بستن', cls: 'ghost' }], true);
+          toast(`${fa(res.commands)} دستور ارسال شد اما خطا رخ داد.`, 'err');
+        } else {
+          toast(`بازگردانی موفق — ${fa(res.commands)} دستور اعمال شد. `
+            + `امتیاز امنیتی: ${fa(res.scan.score)}`, 'ok', 'بازگردانی کامل شد');
+        }
+        BackupUI.compare = null;
+        await navigate('snapshots');
+      }
+    }, { text: 'انصراف', cls: 'ghost' }], true);
 }
 
 /* ---------- دستگاه ---------- */

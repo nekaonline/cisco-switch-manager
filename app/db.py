@@ -72,13 +72,33 @@ CREATE TABLE IF NOT EXISTS snapshots (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     device_id   INTEGER REFERENCES devices(id) ON DELETE CASCADE,
     label       TEXT DEFAULT '',
-    source      TEXT NOT NULL DEFAULT 'manual',  -- ssh | upload | paste | pre-apply | post-apply
+    source      TEXT NOT NULL DEFAULT 'manual',  -- ssh | upload | paste | backup |
+                                                 -- pre-apply | post-apply | pre-restore | import
+    kind        TEXT NOT NULL DEFAULT 'running', -- running | startup
     raw_config  TEXT NOT NULL,
     parsed      TEXT NOT NULL DEFAULT '{}',
+    checksum    TEXT DEFAULT '',
+    byte_size   INTEGER DEFAULT 0,
+    pinned      INTEGER NOT NULL DEFAULT 0,       -- نسخه سنجاق‌شده هرگز خودکار حذف نمی‌شود
+    note        TEXT DEFAULT '',
     created_at  INTEGER NOT NULL,
     created_by  TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_snap_device ON snapshots(device_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS restores (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    snapshot_id  INTEGER,
+    rollback_id  INTEGER,          -- نسخه گرفته‌شده بلافاصله پیش از بازگردانی
+    mode         TEXT NOT NULL DEFAULT 'merge',   -- merge | replace
+    status       TEXT NOT NULL DEFAULT 'ok',      -- ok | failed
+    commands     INTEGER DEFAULT 0,
+    output       TEXT DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    created_by   TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_restore_device ON restores(device_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS scans (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,9 +174,34 @@ def tx():
         raise
 
 
+# ستون‌هایی که در نسخه‌های بعدی اضافه شده‌اند؛ روی پایگاه داده موجود مهاجرت می‌شوند
+MIGRATIONS: list[tuple[str, str, str]] = [
+    ("snapshots", "kind", "TEXT NOT NULL DEFAULT 'running'"),
+    ("snapshots", "checksum", "TEXT DEFAULT ''"),
+    ("snapshots", "byte_size", "INTEGER DEFAULT 0"),
+    ("snapshots", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("snapshots", "note", "TEXT DEFAULT ''"),
+]
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    except sqlite3.Error:
+        return set()
+
+
 def init_db() -> None:
     conn = get_conn()
     conn.executescript(SCHEMA)
+    for table, column, ddl in MIGRATIONS:
+        existing = _columns(conn, table)
+        if existing and column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+    # پر کردن مقادیر ستون‌های تازه برای رکوردهای قدیمی
+    if _columns(conn, "snapshots"):
+        conn.execute("UPDATE snapshots SET byte_size = length(raw_config) "
+                     "WHERE byte_size IS NULL OR byte_size = 0")
     conn.commit()
 
 

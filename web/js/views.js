@@ -419,34 +419,153 @@ Views.reports = async () => {
   </div>`;
 };
 
-/* ============================ نسخه‌ها و تاریخچه ============================ */
+/* ==================== پشتیبان‌گیری و بازگردانی ==================== */
+const BackupUI = { left: null, right: null, compare: null, filterKind: '' };
+
 Views.snapshots = async () => {
   if (!State.deviceId) return noDevice();
-  await loadSnapshots();
-  const rows = (State.snapshots || []).map((s) => `<tr>
-    <td>${dateFa(s.created_at)}</td><td>${esc(s.label || '—')}</td>
-    <td><span class="badge info">${esc({
-    ssh: 'SSH', upload: 'فایل', paste: 'متن',
-    'pre-apply': 'قبل از اعمال', 'post-apply': 'پس از اعمال',
-  }[s.source] || s.source)}</span></td>
-    <td>${fa(Math.round((s.size || 0) / 1024))} کیلوبایت</td>
+  const data = await apiTry(`/api/devices/${State.deviceId}/snapshots`, {}, null);
+  if (!data) return '<div class="empty">بارگذاری فهرست پشتیبان‌ها ناموفق بود.</div>';
+  State.snapshots = data.items || [];
+  State.restores = data.restores || [];
+  const sched = await apiTry('/api/backup/schedule', {}, null) || {};
+  const dev = State.devices.find((d) => d.id === State.deviceId) || {};
+  const list = State.snapshots.filter((s) => !BackupUI.filterKind || s.kind === BackupUI.filterKind);
+
+  const kindBadge = (k) => k === 'startup'
+    ? '<span class="badge accent">راه‌اندازی</span>'
+    : '<span class="badge info">جاری</span>';
+
+  const rows = list.map((s) => `<tr${BackupUI.left === s.id || BackupUI.right === s.id ? ' class="sel"' : ''}>
+    <td><label class="chk" title="انتخاب برای مقایسه">
+      <input type="checkbox" data-cmp="${s.id}"
+        ${BackupUI.left === s.id || BackupUI.right === s.id ? 'checked' : ''}></label></td>
+    <td>${s.pinned ? '<span title="سنجاق‌شده — در پاک‌سازی خودکار حذف نمی‌شود">📌</span>' : ''}</td>
+    <td>${dateFa(s.created_at)}<div class="fs-s txt-3">${timeAgo(s.created_at)}</div></td>
+    <td>${esc(s.label || '—')}${s.note ? `<div class="fs-s txt-3">${esc(s.note)}</div>` : ''}</td>
+    <td>${kindBadge(s.kind)}</td>
+    <td><span class="badge info">${esc(s.source_fa || s.source)}</span></td>
+    <td>${fa(Math.round((s.size || 0) / 1024))} ک.ب</td>
+    <td class="mono fs-s" title="اثرانگشت SHA-256">${esc(s.checksum_short || '—')}</td>
     <td>${esc(s.created_by || '—')}</td>
-    <td class="row">
+    <td class="row" style="gap:5px">
       <button class="btn sm ghost" data-act="snap-view" data-id="${s.id}">مشاهده</button>
-      <button class="btn sm" data-act="snap-load" data-id="${s.id}">بارگذاری در ویزارد</button>
-      <button class="btn sm ghost" data-act="snap-dl" data-id="${s.id}">دانلود</button>
-      ${State.user.role === 'admin' ? `<button class="btn sm danger"
+      <button class="btn sm ok" data-act="snap-restore" data-id="${s.id}"
+        title="بازگردانی این نسخه روی دستگاه">↩ بازگردانی</button>
+      <button class="btn sm" data-act="snap-load" data-id="${s.id}">ویزارد</button>
+      <button class="btn sm ghost" data-act="snap-dl" data-id="${s.id}">⬇</button>
+      <button class="btn sm ghost" data-act="snap-pin" data-id="${s.id}"
+        data-pinned="${s.pinned ? 1 : 0}">${s.pinned ? 'برداشتن سنجاق' : '📌 سنجاق'}</button>
+      ${State.user.role === 'admin' && !s.pinned ? `<button class="btn sm danger"
         data-act="snap-del" data-id="${s.id}">حذف</button>` : ''}
     </td></tr>`).join('');
 
-  return `<div class="card"><div class="card-h"><h2>نسخه‌های پیکربندی</h2>
-    <div class="d">هر بازخوانی و هر اعمال، به‌صورت خودکار یک نسخه ثبت می‌کند.</div>
+  const restoreRows = (State.restores || []).map((r) => `<tr>
+    <td>${dateFa(r.created_at)}</td>
+    <td>نسخه #${fa(r.snapshot_id)}</td>
+    <td>${esc({ merge: 'ادغام', replace: 'جایگزینی کامل' }[r.mode] || r.mode)}</td>
+    <td>${fa(r.commands)}</td>
+    <td><span class="badge ${r.status === 'ok' ? 'ok' : 'danger'}">
+      ${r.status === 'ok' ? 'موفق' : 'ناموفق'}</span></td>
+    <td>${esc(r.created_by || '—')}</td>
+    <td>${r.rollback_id ? `<button class="btn sm ghost" data-act="snap-view"
+      data-id="${r.rollback_id}">نسخه پیش از بازگردانی</button>` : '—'}</td>
+  </tr>`).join('');
+
+  const cmp = BackupUI.compare;
+  const totalMb = ((data.total_bytes || 0) / 1048576).toFixed(2);
+
+  return `
+  <div class="grid g4 mb">
+    <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#7aa2ff">🗄️</div>
+      <div><div class="v">${fa(State.snapshots.length)}</div><div class="l">نسخه ذخیره‌شده</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(245,158,11,.16);color:#fbbf24">📌</div>
+      <div><div class="v">${fa(data.pinned_count || 0)}</div><div class="l">سنجاق‌شده</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(139,92,246,.16);color:#c4b5fd">💾</div>
+      <div><div class="v">${fa(totalMb)}</div><div class="l">مگابایت</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">↩</div>
+      <div><div class="v">${fa((State.restores || []).length)}</div><div class="l">بازگردانی انجام‌شده</div></div></div>
+  </div>
+
+  <div class="card"><div class="card-h"><h2>پشتیبان‌گیری</h2>
+    <div class="d">هر بازخوانی، اعمال و بازگردانی به‌صورت خودکار یک نسخه ثبت می‌کند.
+      نسخه‌های سنجاق‌شده هرگز در پاک‌سازی خودکار حذف نمی‌شوند.</div>
     <span class="sp"></span>
-    <button class="btn sm" data-act="wiz-import">📄 بارگذاری متن پیکربندی</button>
-    <button class="btn sm primary" data-act="wiz-pull">♻️ بازخوانی از دستگاه</button></div>
+    <button class="btn sm primary" data-act="backup-now"
+      ${dev.host ? '' : 'disabled title="این دستگاه آدرس شبکه ندارد"'}>
+      💾 پشتیبان‌گیری اکنون</button>
+    <button class="btn sm" data-act="wiz-import">📄 بارگذاری متن/فایل</button>
+    <button class="btn sm ghost" data-act="backup-export">📦 برون‌بری بسته</button>
+    <button class="btn sm ghost" data-act="backup-import">📥 درون‌ریزی بسته</button>
+    ${State.user.role === 'admin' ? `<button class="btn sm ghost"
+      data-act="backup-export-all">🗃 پشتیبان کل سامانه</button>` : ''}
+  </div>
+  ${dev.host ? '' : `<div class="alert warn"><span class="ic">⚠️</span><div>
+    این دستگاه آدرس شبکه ندارد؛ پشتیبان‌گیری خودکار ممکن نیست. می‌توانید خروجی
+    <code class="mono">show running-config</code> را با «بارگذاری متن/فایل» ذخیره کنید.</div></div>`}
+
+  <div class="row mb">
+    <select id="backupKindFilter" style="max-width:220px">
+      <option value="">همه نسخه‌ها</option>
+      <option value="running" ${BackupUI.filterKind === 'running' ? 'selected' : ''}>فقط پیکربندی جاری</option>
+      <option value="startup" ${BackupUI.filterKind === 'startup' ? 'selected' : ''}>فقط پیکربندی راه‌اندازی</option>
+    </select>
+    <span class="sp" style="margin-right:auto"></span>
+    <span class="fs-s txt-3">برای مقایسه، دو نسخه را تیک بزنید</span>
+    <button class="btn sm" data-act="snap-compare"
+      ${BackupUI.left && BackupUI.right ? '' : 'disabled'}>⇄ مقایسه دو نسخه</button>
+  </div>
+  <div class="tbl-wrap"><table class="tbl"><thead><tr>
+    <th style="width:36px"></th><th style="width:30px"></th><th>زمان</th><th>برچسب</th>
+    <th>نوع</th><th>منبع</th><th>حجم</th><th>اثرانگشت</th><th>کاربر</th><th></th>
+  </tr></thead><tbody>${rows || '<tr><td colspan="10" class="empty">هنوز پشتیبانی ذخیره نشده است</td></tr>'}</tbody>
+  </table></div></div>
+
+  ${cmp ? `<div class="card"><div class="card-h">
+    <h2>مقایسه نسخه #${fa(cmp.left.id)} با #${fa(cmp.right.id)}</h2>
+    <span class="sp"></span>
+    <span class="badge ${cmp.identical ? 'ok' : 'warn'}">
+      ${cmp.identical ? 'کاملاً یکسان' : `${fa(cmp.added)} افزوده · ${fa(cmp.removed)} حذف‌شده`}</span>
+    <button class="btn sm ghost" data-act="cmp-close">بستن</button>
+    <div class="d">${dateFa(cmp.left.created_at)} ← ${dateFa(cmp.right.created_at)}</div></div>
+    ${cmp.identical ? '<div class="empty">✅ محتوای دو نسخه دقیقاً یکسان است.</div>'
+      : renderDiff(cmp.diff)}</div>` : ''}
+
+  <div class="card"><div class="card-h"><h2>پشتیبان‌گیری خودکار</h2>
+    <div class="d">زمان‌بند، در بازه تعیین‌شده از همه دستگاه‌های دارای اعتبارنامه پشتیبان می‌گیرد.</div>
+    <span class="sp"></span>
+    <button class="btn sm" data-act="backup-run-all">▶ اجرای فوری برای همه دستگاه‌ها</button></div>
+    <div class="grid g3">
+      <div class="field"><label class="switch">
+        <input type="checkbox" id="schedEnabled" ${sched.enabled ? 'checked' : ''}>
+        <span class="track"></span><span class="lbl">فعال‌سازی زمان‌بند
+          <small>پیش‌فرض خاموش است</small></span></label></div>
+      <div class="field"><label>بازه پشتیبان‌گیری</label>
+        <select id="schedHours">
+          ${[1, 6, 12, 24, 48, 168].map((h) => `<option value="${h}"
+            ${Number(sched.interval_hours) === h ? 'selected' : ''}>${
+    h === 168 ? 'هفتگی' : h === 24 ? 'روزانه' : `هر ${fa(h)} ساعت`}</option>`).join('')}
+        </select></div>
+      <div class="field"><label>تعداد نسخه نگه‌داشته‌شده برای هر دستگاه</label>
+        <input type="number" id="schedRetention" min="5" max="1000"
+          value="${attr(data.retention || 50)}">
+        <div class="help">نسخه‌های سنجاق‌شده شمرده و حذف نمی‌شوند.</div></div>
+    </div>
+    <div class="row">
+      <button class="btn primary" data-act="sched-save">💾 ذخیره تنظیمات زمان‌بند</button>
+      <span class="fs-s txt-3">
+        ${sched.last_run ? `آخرین اجرا: ${timeAgo(sched.last_run)} — ${esc(sched.last_result || '')}`
+      : 'تاکنون اجرا نشده است'}
+      </span>
+    </div>
+  </div>
+
+  <div class="card"><div class="card-h"><h2>تاریخچه بازگردانی</h2>
+    <div class="d">پیش از هر بازگردانی، نسخه فعلی دستگاه به‌صورت خودکار و سنجاق‌شده ذخیره می‌شود.</div></div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr>
-      <th>زمان</th><th>برچسب</th><th>منبع</th><th>حجم</th><th>کاربر</th><th></th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="6" class="empty">نسخه‌ای ذخیره نشده است</td></tr>'}</tbody>
+      <th>زمان</th><th>نسخه مبدأ</th><th>حالت</th><th>تعداد دستور</th><th>نتیجه</th>
+      <th>کاربر</th><th>بازگشت</th></tr></thead>
+      <tbody>${restoreRows || '<tr><td colspan="7" class="empty">بازگردانی‌ای انجام نشده است</td></tr>'}</tbody>
     </table></div></div>`;
 };
 

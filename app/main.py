@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 
 from . import audit as audit_engine
-from . import auth, db, device as dev, generator, parser, reports
+from . import auth, backup, db, device as dev, generator, parser, reports, scheduler
 from . import validators as V
 from .cryptobox import decrypt, encrypt
 from .schema import (
@@ -38,6 +38,12 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None
 @app.on_event("startup")
 def _startup() -> None:
     db.init_db()
+    scheduler.start()
+
+
+@app.on_event("shutdown")
+def _shutdown() -> None:
+    scheduler.stop()
 
 
 # ------------------------------------------------------------ میان‌افزارها
@@ -151,22 +157,36 @@ def _safe_hostname(raw: str, fallback: str = "SW-01") -> str:
         return fallback
 
 
-def latest_snapshot(device_id: int) -> dict[str, Any] | None:
+def latest_snapshot(device_id: int, kind: str = "running") -> dict[str, Any] | None:
     row = db.query_one(
-        "SELECT * FROM snapshots WHERE device_id=? ORDER BY created_at DESC LIMIT 1",
-        (device_id,))
+        "SELECT * FROM snapshots WHERE device_id=? AND kind=? "
+        "ORDER BY created_at DESC, id DESC LIMIT 1", (device_id, kind))
+    if not row:
+        row = db.query_one(
+            "SELECT * FROM snapshots WHERE device_id=? ORDER BY created_at DESC, id DESC LIMIT 1",
+            (device_id,))
     return dict(row) if row else None
 
 
 def store_snapshot(device_id: int, raw: str, source: str, username: str,
-                   label: str = "") -> tuple[int, dict]:
-    parsed = parser.parse_config(raw)
-    snap_id = db.execute(
-        "INSERT INTO snapshots(device_id, label, source, raw_config, parsed, "
-        "created_at, created_by) VALUES(?,?,?,?,?,?,?)",
-        (device_id, label, source, raw,
-         json.dumps(parsed, ensure_ascii=False), db.now(), username))
+                   label: str = "", kind: str = "running",
+                   pinned: bool = False) -> tuple[int, dict]:
+    """ذخیره نسخه + اعمال سیاست نگه‌داری."""
+    snap_id, parsed = backup.store(device_id, raw, source, username,
+                                   label, kind, pinned)
+    backup.enforce_retention(device_id, db.get_setting("snapshot_retention", 50))
     return snap_id, parsed
+
+
+def get_snapshot(snapshot_id: int) -> dict[str, Any]:
+    row = db.query_one("SELECT * FROM snapshots WHERE id=?", (snapshot_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="نسخه پیکربندی یافت نشد.")
+    return dict(row)
+
+
+def device_credentials(row: dict[str, Any]) -> tuple[str, str]:
+    return decrypt(row["password_enc"]), decrypt(row["secret_enc"])
 
 
 # ================================================================== صفحات
@@ -738,28 +758,77 @@ async def api_dry_run(device_id: int, request: Request) -> dict[str, Any]:
             "errors": result["errors"], "config": result["config"]}
 
 
-# ============================================================== نسخه‌ها
+# ================================================= پشتیبان‌گیری و بازگردانی
 @app.get("/api/devices/{device_id}/snapshots")
 def api_snapshots(device_id: int, request: Request) -> dict[str, Any]:
     guard(request)
     get_device(device_id)
     rows = db.query(
-        "SELECT id, label, source, created_at, created_by, length(raw_config) AS size "
-        "FROM snapshots WHERE device_id=? ORDER BY created_at DESC LIMIT 100", (device_id,))
-    return {"items": db.rows_to_list(rows)}
+        "SELECT id, label, source, kind, pinned, note, checksum, created_at, "
+        "created_by, COALESCE(NULLIF(byte_size,0), length(raw_config)) AS size "
+        "FROM snapshots WHERE device_id=? ORDER BY created_at DESC, id DESC LIMIT 200",
+        (device_id,))
+    items = db.rows_to_list(rows)
+    for item in items:
+        item["source_fa"] = backup.SOURCE_FA.get(item["source"], item["source"])
+        item["kind_fa"] = backup.KIND_FA.get(item["kind"], item["kind"])
+        item["checksum_short"] = (item.get("checksum") or "")[:12]
+    restores = db.rows_to_list(db.query(
+        "SELECT id, snapshot_id, rollback_id, mode, status, commands, created_at, "
+        "created_by FROM restores WHERE device_id=? ORDER BY created_at DESC LIMIT 30",
+        (device_id,)))
+    return {
+        "items": items,
+        "restores": restores,
+        "retention": db.get_setting("snapshot_retention", 50),
+        "total_bytes": sum(i["size"] or 0 for i in items),
+        "pinned_count": sum(1 for i in items if i["pinned"]),
+    }
+
+
+@app.post("/api/devices/{device_id}/backup")
+async def api_backup_now(device_id: int, request: Request) -> dict[str, Any]:
+    """پشتیبان‌گیری فوری از دستگاه (running-config و در صورت امکان startup-config)."""
+    user = guard(request, "operator", csrf=True)
+    row = get_device(device_id)
+    if not row["host"]:
+        raise HTTPException(status_code=400,
+                            detail="این دستگاه آدرس شبکه ندارد؛ از بارگذاری دستی استفاده کنید.")
+    data = await body_json(request)
+    label = V.safe_text(data.get("label"), "برچسب", 120) or "پشتیبان دستی"
+    include_startup = V.boolean(data.get("include_startup", True), True)
+
+    password, secret = device_credentials(row)
+    result = backup.take_backup(row, password, secret, user["username"],
+                                label, include_startup)
+    for snap in result["snapshots"]:
+        if V.boolean(data.get("pinned"), False):
+            db.execute("UPDATE snapshots SET pinned=1 WHERE id=?", (snap["id"],))
+    removed = backup.enforce_retention(device_id, db.get_setting("snapshot_retention", 50))
+
+    scan = audit_engine.run_scan(result["parsed"]["facts"])
+    db.execute("UPDATE devices SET last_sync=?, last_status='online', risk_score=?, "
+               "model=?, ios_version=?, serial=? WHERE id=?",
+               (db.now(), scan["score"], result["facts"].get("model", ""),
+                result["facts"].get("version", ""), result["facts"].get("serial", ""),
+                device_id))
+    log(user, request, "پشتیبان‌گیری از دستگاه", row["name"],
+        f"{len(result['snapshots'])} نسخه ذخیره شد؛ {removed} نسخه قدیمی پاک شد")
+    return {"ok": True, "snapshots": result["snapshots"], "removed": removed,
+            "scan": scan}
 
 
 @app.get("/api/snapshots/{snapshot_id}")
 def api_snapshot(snapshot_id: int, request: Request) -> dict[str, Any]:
     guard(request)
-    row = db.query_one("SELECT * FROM snapshots WHERE id=?", (snapshot_id,))
-    if not row:
-        raise HTTPException(status_code=404, detail="نسخه پیکربندی یافت نشد.")
-    out = dict(row)
+    out = get_snapshot(snapshot_id)
     try:
         out["parsed"] = json.loads(out["parsed"])
     except json.JSONDecodeError:
         out["parsed"] = {}
+    out["integrity"] = backup.verify(out)
+    out["source_fa"] = backup.SOURCE_FA.get(out["source"], out["source"])
+    out["kind_fa"] = backup.KIND_FA.get(out["kind"], out["kind"])
     return out
 
 
@@ -767,34 +836,194 @@ def api_snapshot(snapshot_id: int, request: Request) -> dict[str, Any]:
 def api_snapshot_load(snapshot_id: int, request: Request) -> dict[str, Any]:
     """بارگذاری یک نسخه قدیمی در ویزارد برای ویرایش مجدد."""
     user = guard(request, "operator", csrf=True)
-    row = db.query_one("SELECT * FROM snapshots WHERE id=?", (snapshot_id,))
-    if not row:
-        raise HTTPException(status_code=404, detail="نسخه پیکربندی یافت نشد.")
+    row = get_snapshot(snapshot_id)
     parsed = parser.parse_config(row["raw_config"])
     save_intent(row["device_id"], parsed["intent"], user["username"])
-    log(user, request, "بازگردانی نسخه پیکربندی به ویزارد", str(row["device_id"]),
+    log(user, request, "بارگذاری نسخه در ویزارد", str(row["device_id"]),
         f"نسخه #{snapshot_id}")
     return {"ok": True, "intent": parsed["intent"], "facts": parsed["facts"]}
+
+
+@app.post("/api/snapshots/{snapshot_id}/restore/preview")
+def api_restore_preview(snapshot_id: int, request: Request) -> dict[str, Any]:
+    """پیش‌نمایش بازگردانی: چه دستورهایی ارسال می‌شود و چه ریسکی دارد."""
+    guard(request)
+    row = get_snapshot(snapshot_id)
+    preview = backup.restore_preview(row["raw_config"])
+    current = latest_snapshot(row["device_id"])
+    preview["integrity"] = backup.verify(row)
+    preview["diff"] = (generator.diff_configs(current["raw_config"], row["raw_config"])
+                       if current and current["id"] != snapshot_id else [])
+    preview["commands"] = preview["commands"][:2000]
+    return preview
+
+
+@app.post("/api/snapshots/{snapshot_id}/restore")
+async def api_restore(snapshot_id: int, request: Request) -> dict[str, Any]:
+    """بازگردانی یک نسخه پشتیبان روی دستگاه (نیازمند تأیید صریح)."""
+    user = guard(request, "operator", csrf=True)
+    row = get_snapshot(snapshot_id)
+    device = get_device(row["device_id"])
+    data = await body_json(request)
+
+    if data.get("confirm") is not True:
+        raise HTTPException(status_code=400, detail="برای بازگردانی، تأیید صریح لازم است.")
+    if READ_ONLY_MODE:
+        raise HTTPException(status_code=403, detail="سامانه در حالت فقط-خواندن است.")
+    if not device["host"]:
+        raise HTTPException(status_code=400, detail="این دستگاه آدرس شبکه ندارد.")
+
+    mode = V.choice(data.get("mode", "merge"), "حالت بازگردانی",
+                    ["merge", "replace"], "merge")
+    safety = V.integer(data.get("safety_reload", 5), "شبکه ایمن", 0, 60, 5)
+    save = V.boolean(data.get("save", True), True)
+
+    password, secret = device_credentials(device)
+    result = backup.restore(device, password, secret, row, user["username"],
+                            mode=mode, safety_reload=safety, save=save)
+
+    scan = audit_engine.run_scan(result["parsed"]["facts"])
+    db.execute("INSERT INTO scans(device_id, snapshot_id, score, grade, counts, "
+               "findings, created_at, created_by) VALUES(?,?,?,?,?,?,?,?)",
+               (device["id"], result["post_snapshot_id"], scan["score"], scan["grade"],
+                json.dumps(scan["counts"]),
+                json.dumps(scan["findings"], ensure_ascii=False),
+                db.now(), user["username"]))
+    db.execute("UPDATE devices SET risk_score=?, last_sync=? WHERE id=?",
+               (scan["score"], db.now(), device["id"]))
+    log(user, request, "بازگردانی پیکربندی روی دستگاه", device["name"],
+        f"نسخه #{snapshot_id} · حالت {mode} · {result['commands']} دستور · "
+        f"نتیجه {'موفق' if result['ok'] else 'ناموفق'}",
+        "warning" if not result["ok"] else "info")
+    result["scan"] = scan
+    result.pop("parsed", None)
+    return result
+
+
+@app.post("/api/snapshots/{snapshot_id}/pin")
+async def api_snapshot_pin(snapshot_id: int, request: Request) -> dict[str, Any]:
+    """سنجاق‌کردن نسخه تا در پاک‌سازی خودکار حذف نشود."""
+    user = guard(request, "operator", csrf=True)
+    row = get_snapshot(snapshot_id)
+    data = await body_json(request)
+    pinned = 1 if V.boolean(data.get("pinned", not row["pinned"]), True) else 0
+    note = V.safe_text(data.get("note", row.get("note")), "یادداشت", 300)
+    db.execute("UPDATE snapshots SET pinned=?, note=? WHERE id=?",
+               (pinned, note, snapshot_id))
+    log(user, request, "سنجاق نسخه پیکربندی" if pinned else "برداشتن سنجاق نسخه",
+        str(snapshot_id))
+    return {"ok": True, "pinned": bool(pinned)}
 
 
 @app.get("/api/snapshots/{snapshot_id}/download")
 def api_snapshot_download(snapshot_id: int, request: Request):
     guard(request)
-    row = db.query_one("SELECT * FROM snapshots WHERE id=?", (snapshot_id,))
-    if not row:
-        raise HTTPException(status_code=404, detail="نسخه پیکربندی یافت نشد.")
+    row = get_snapshot(snapshot_id)
+    device = db.query_one("SELECT name FROM devices WHERE id=?", (row["device_id"],))
+    name = _safe_hostname(device["name"] if device else "device", "device")
+    stamp = reports.jalali_date(row["created_at"]).replace("/", "-")
     return PlainTextResponse(
         row["raw_config"], media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition":
-                 f'attachment; filename="config-{snapshot_id}.txt"'})
+                 f'attachment; filename="{name}-{row["kind"]}-{stamp}-{snapshot_id}.cfg"'})
 
 
 @app.delete("/api/snapshots/{snapshot_id}")
 def api_snapshot_delete(snapshot_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "admin", csrf=True)
+    row = get_snapshot(snapshot_id)
+    if row["pinned"]:
+        raise HTTPException(
+            status_code=400,
+            detail="این نسخه سنجاق‌شده است؛ ابتدا سنجاق آن را بردارید.")
     db.execute("DELETE FROM snapshots WHERE id=?", (snapshot_id,))
     log(user, request, "حذف نسخه پیکربندی", str(snapshot_id), severity="warning")
     return {"ok": True}
+
+
+# ------------------------------------------------------ بسته‌های پشتیبان
+@app.get("/api/devices/{device_id}/backup/export")
+def api_backup_export_device(device_id: int, request: Request, intent: int = 1):
+    """برون‌بری تمام نسخه‌های یک دستگاه در قالب یک بسته ZIP."""
+    user = guard(request)
+    row = get_device(device_id)
+    snaps = db.rows_to_list(db.query(
+        "SELECT * FROM snapshots WHERE device_id=? ORDER BY created_at, id", (device_id,)))
+    if not snaps:
+        raise HTTPException(status_code=404, detail="برای این دستگاه نسخه‌ای ذخیره نشده است.")
+    intents = {device_id: load_intent(device_id)} if intent else None
+    data = backup.export_bundle([row], {device_id: snaps}, intents)
+    log(user, request, "برون‌بری بسته پشتیبان", row["name"], f"{len(snaps)} نسخه")
+    name = _safe_hostname(row["name"], "device")
+    return Response(
+        content=data, media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="backup-{name}.zip"'})
+
+
+@app.get("/api/backup/export-all")
+def api_backup_export_all(request: Request, intent: int = 1):
+    """برون‌بری پشتیبان کامل همه دستگاه‌ها (بدون اعتبارنامه‌ها)."""
+    user = guard(request, "admin")
+    devices = db.rows_to_list(db.query("SELECT * FROM devices ORDER BY id"))
+    if not devices:
+        raise HTTPException(status_code=404, detail="هیچ دستگاهی ثبت نشده است.")
+    by_device: dict[int, list[dict[str, Any]]] = {}
+    intents: dict[int, dict[str, Any]] = {}
+    for device in devices:
+        by_device[device["id"]] = db.rows_to_list(db.query(
+            "SELECT * FROM snapshots WHERE device_id=? ORDER BY created_at, id",
+            (device["id"],)))
+        if intent:
+            intents[device["id"]] = load_intent(device["id"])
+    data = backup.export_bundle(devices, by_device, intents if intent else None)
+    total = sum(len(v) for v in by_device.values())
+    log(user, request, "برون‌بری پشتیبان کامل سامانه", "",
+        f"{len(devices)} دستگاه · {total} نسخه", "warning")
+    return Response(
+        content=data, media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="csm-backup-all.zip"'})
+
+
+@app.post("/api/devices/{device_id}/backup/import")
+async def api_backup_import(device_id: int, request: Request,
+                            file: UploadFile) -> dict[str, Any]:
+    """درون‌ریزی یک بسته ZIP پشتیبان برای دستگاه انتخاب‌شده."""
+    user = guard(request, "operator", csrf=True)
+    row = get_device(device_id)
+    raw = await file.read(80 * 1024 * 1024)
+    if not raw:
+        raise HTTPException(status_code=400, detail="فایل خالی است.")
+    result = backup.import_bundle(raw, device_id, user["username"],
+                                  import_intent=False)
+    backup.enforce_retention(device_id, db.get_setting("snapshot_retention", 50))
+    log(user, request, "درون‌ریزی بسته پشتیبان", row["name"],
+        f"{result['imported']} نسخه افزوده شد، {result['skipped']} تکراری، "
+        f"{result['corrupted']} خراب")
+    return {"ok": True, **result}
+
+
+@app.post("/api/devices/{device_id}/snapshots/compare")
+async def api_snapshot_compare(device_id: int, request: Request) -> dict[str, Any]:
+    """مقایسه دو نسخه پشتیبان با یکدیگر."""
+    guard(request)
+    get_device(device_id)
+    data = await body_json(request)
+    left = get_snapshot(V.integer(data.get("left"), "نسخه مبدأ", 1, 10**9))
+    right = get_snapshot(V.integer(data.get("right"), "نسخه مقصد", 1, 10**9))
+    diff = generator.diff_configs(left["raw_config"], right["raw_config"])
+    changed = [d for d in diff if d["type"] != "same"]
+    return {
+        "left": {"id": left["id"], "label": left["label"], "kind": left["kind"],
+                 "created_at": left["created_at"],
+                 "lines": len(left["raw_config"].splitlines())},
+        "right": {"id": right["id"], "label": right["label"], "kind": right["kind"],
+                  "created_at": right["created_at"],
+                  "lines": len(right["raw_config"].splitlines())},
+        "identical": not changed,
+        "added": sum(1 for d in changed if d["type"] == "added"),
+        "removed": sum(1 for d in changed if d["type"] == "removed"),
+        "diff": changed[:1500],
+    }
 
 
 @app.post("/api/devices/{device_id}/diff")
@@ -1111,7 +1340,26 @@ SETTING_KEYS = {
     "auto_scan_after_apply": True,
     "snapshot_retention": 50,
     "theme": "dark",
+    # پشتیبان‌گیری خودکار
+    "auto_backup_enabled": False,
+    "auto_backup_hours": 24,
+    "backup_include_startup": True,
 }
+
+
+@app.get("/api/backup/schedule")
+def api_backup_schedule(request: Request) -> dict[str, Any]:
+    guard(request)
+    return scheduler.status()
+
+
+@app.post("/api/backup/run-now")
+def api_backup_run_now(request: Request) -> dict[str, Any]:
+    """اجرای فوری پشتیبان‌گیری از همه دستگاه‌ها."""
+    user = guard(request, "operator", csrf=True)
+    result = scheduler.run_once(f"دستی توسط {user['username']}")
+    log(user, request, "اجرای دستی پشتیبان‌گیری گروهی", "", result["summary"])
+    return {"ok": True, **result}
 
 
 @app.get("/api/settings")
