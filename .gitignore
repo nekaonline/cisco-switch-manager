@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# داده‌های محلی و اسرار — هرگز نباید در مخزن قرار بگیرند
+# (پوشه data در نخستین اجرا به‌صورت خودکار ساخته می‌شود)
+data/
+*.db
+*.db-wal
+*.db-shm
+secret.key
+
+.env
+.env.*
+*.log
+.DS_Store
+.idea/
+.vscode/

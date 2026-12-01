@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>سامانه هوشمند پیکربندی سوئیچ سیسکو</title>
+<link rel="icon" href="/static/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body>
+
+<!-- ======================= صفحه ورود / راه‌اندازی ======================= -->
+<div id="auth" class="auth-screen hidden">
+  <div class="auth-art">
+    <h1>سامانه هوشمند<br>پیکربندی سوئیچ سیسکو</h1>
+    <p>پیکربندی گام‌به‌گام، امن و مبتنی بر آخرین روش‌های سخت‌سازی سیسکو — همراه با
+       اسکن امنیتی، ارزیابی ریسک و گزارش‌های مدیریتی.</p>
+    <div class="auth-features">
+      <div><span class="ic">🧭</span><span>ویزارد گام‌به‌گام برای تمام بخش‌های سوئیچ: VLAN، پورت، DHCP، STP، مسیریابی و امنیت</span></div>
+      <div><span class="ic">🛡️</span><span>سه بسته امنیتی آماده: پایه، سخت‌شده و اعتماد صفر با 802.1X و IBNS 2.0</span></div>
+      <div><span class="ic">🔍</span><span>اسکن امنیتی خودکار با بیش از ۵۰ قاعده و امتیازدهی ریسک بر پایه CIS Benchmark</span></div>
+      <div><span class="ic">📊</span><span>گزارش‌های مدیریتی: وضعیت امنیتی، پورت‌ها، VLAN، انطباق و تاریخچه تغییرات</span></div>
+      <div><span class="ic">♻️</span><span>بازخوانی پیکربندی فعلی سوئیچ، ویرایش و اعمال تفاضلی با شبکه ایمن بازگشت</span></div>
+    </div>
+  </div>
+  <div class="auth-box">
+    <div class="auth-card">
+      <div class="brand">
+        <div class="logo">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="7" width="20" height="10" rx="2"></rect>
+            <path d="M6 11v2M10 11v2M14 11v2M18 11v2"></path>
+          </svg>
+        </div>
+        <div>
+          <div style="font-weight:800">سامانه پیکربندی سوئیچ</div>
+          <div class="fs-s txt-3">Cisco Switch Manager</div>
+        </div>
+      </div>
+      <div id="authForms"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================ برنامه اصلی ============================ -->
+<div id="app" class="hidden">
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sb-head">
+        <div class="logo">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="7" width="20" height="10" rx="2"></rect>
+            <path d="M6 11v2M10 11v2M14 11v2M18 11v2"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="t">پیکربندی سوئیچ سیسکو</div>
+          <div class="s">نسخه <span id="appVer">۱٫۰</span></div>
+        </div>
+      </div>
+      <div class="sb-device">
+        <label>دستگاه فعال</label>
+        <select id="deviceSelect"></select>
+      </div>
+      <nav class="sb-nav" id="nav"></nav>
+      <div class="sb-foot">
+        <div class="row">
+          <span id="userLabel">—</span>
+          <span class="sp" style="margin-right:auto"></span>
+          <button class="btn sm ghost" id="themeBtn" title="تغییر پوسته">🌓</button>
+          <button class="btn sm ghost" id="logoutBtn" title="خروج">⎋</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button class="btn sm ghost burger" id="burger">☰</button>
+        <div>
+          <h1 id="pageTitle">داشبورد</h1>
+          <div class="sub" id="pageSub">نمای کلی وضعیت شبکه</div>
+        </div>
+        <span class="sp"></span>
+        <span class="badge info hidden" id="roBadge">حالت فقط خواندن</span>
+        <button class="btn sm" id="quickScan">🔍 اسکن امنیتی</button>
+        <button class="btn sm primary" id="quickPreview">📄 مشاهده پیکربندی</button>
+      </header>
+      <main class="content" id="view"></main>
+    </div>
+  </div>
+  <div class="scrim" id="scrim"></div>
+</div>
+
+<div class="modal-bg" id="modalBg">
+  <div class="modal" id="modal">
+    <div class="modal-h"><h3 id="modalTitle">—</h3><button class="x" id="modalClose">×</button></div>
+    <div class="modal-b" id="modalBody"></div>
+    <div class="modal-f" id="modalFoot"></div>
+  </div>
+</div>
+
+<div class="loading-overlay" id="loading">
+  <div class="spinner"></div>
+  <div class="fs-m txt-2" id="loadingText">در حال پردازش…</div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="/static/js/core.js"></script>
+<script src="/static/js/forms.js"></script>
+<script src="/static/js/sections.js"></script>
+<script src="/static/js/wizard.js"></script>
+<script src="/static/js/views.js"></script>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

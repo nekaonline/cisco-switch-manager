@@ -1,0 +1,221 @@
+"""لایه داده مبتنی بر SQLite (بدون ORM، با کوئری‌های پارامتری)."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from typing import Any, Iterable
+
+from .settings import DB_PATH
+
+_local = threading.local()
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    username      TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    full_name     TEXT DEFAULT '',
+    role          TEXT NOT NULL DEFAULT 'admin',   -- admin | operator | viewer
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    created_at    INTEGER NOT NULL,
+    last_login    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token       TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    csrf        TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    last_seen   INTEGER NOT NULL,
+    ip          TEXT DEFAULT '',
+    user_agent  TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    host          TEXT NOT NULL,
+    port          INTEGER NOT NULL DEFAULT 22,
+    username      TEXT NOT NULL DEFAULT '',
+    password_enc  TEXT NOT NULL DEFAULT '',
+    secret_enc    TEXT NOT NULL DEFAULT '',
+    device_type   TEXT NOT NULL DEFAULT 'cisco_ios',
+    model         TEXT DEFAULT '',
+    ios_version   TEXT DEFAULT '',
+    serial        TEXT DEFAULT '',
+    site          TEXT DEFAULT '',
+    tags          TEXT DEFAULT '',
+    notes         TEXT DEFAULT '',
+    last_sync     INTEGER,
+    last_status   TEXT DEFAULT 'unknown',
+    risk_score    INTEGER DEFAULT -1,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS intents (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    payload     TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    updated_by  TEXT DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_intents_device ON intents(device_id);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    label       TEXT DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'manual',  -- ssh | upload | paste | pre-apply | post-apply
+    raw_config  TEXT NOT NULL,
+    parsed      TEXT NOT NULL DEFAULT '{}',
+    created_at  INTEGER NOT NULL,
+    created_by  TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_snap_device ON snapshots(device_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS scans (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    snapshot_id  INTEGER,
+    score        INTEGER NOT NULL,
+    grade        TEXT NOT NULL,
+    counts       TEXT NOT NULL DEFAULT '{}',
+    findings     TEXT NOT NULL DEFAULT '[]',
+    created_at   INTEGER NOT NULL,
+    created_by   TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_scan_device ON scans(device_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS changes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    commands    TEXT NOT NULL,
+    output      TEXT DEFAULT '',
+    mode        TEXT NOT NULL DEFAULT 'dry-run',  -- dry-run | apply
+    status      TEXT NOT NULL DEFAULT 'pending',  -- ok | failed | rolled-back
+    created_at  INTEGER NOT NULL,
+    created_by  TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_change_device ON changes(device_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          INTEGER NOT NULL,
+    username    TEXT DEFAULT '',
+    ip          TEXT DEFAULT '',
+    action      TEXT NOT NULL,
+    target      TEXT DEFAULT '',
+    detail      TEXT DEFAULT '',
+    severity    TEXT DEFAULT 'info'
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    username  TEXT NOT NULL,
+    ip        TEXT NOT NULL,
+    ok        INTEGER NOT NULL,
+    ts        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attempt ON login_attempts(ip, ts DESC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+"""
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        conn = sqlite3.connect(DB_PATH, timeout=20, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        _local.conn = conn
+    return conn
+
+
+@contextmanager
+def tx():
+    conn = get_conn()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def init_db() -> None:
+    conn = get_conn()
+    conn.executescript(SCHEMA)
+    conn.commit()
+
+
+def query(sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+    return get_conn().execute(sql, tuple(params)).fetchall()
+
+
+def query_one(sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:
+    return get_conn().execute(sql, tuple(params)).fetchone()
+
+
+def execute(sql: str, params: Iterable[Any] = ()) -> int:
+    with tx() as conn:
+        cur = conn.execute(sql, tuple(params))
+        return cur.lastrowid or cur.rowcount
+
+
+def now() -> int:
+    return int(time.time())
+
+
+def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any]:
+    return dict(row) if row is not None else {}
+
+
+def rows_to_list(rows: Iterable[sqlite3.Row]) -> list[dict[str, Any]]:
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------- app settings
+def set_setting(key: str, value: Any) -> None:
+    execute(
+        "INSERT INTO app_settings(key, value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, json.dumps(value, ensure_ascii=False)),
+    )
+
+
+def get_setting(key: str, default: Any = None) -> Any:
+    row = query_one("SELECT value FROM app_settings WHERE key=?", (key,))
+    if not row:
+        return default
+    try:
+        return json.loads(row["value"])
+    except json.JSONDecodeError:
+        return default
+
+
+# ------------------------------------------------------------------ audit log
+def log_action(
+    username: str,
+    ip: str,
+    action: str,
+    target: str = "",
+    detail: str = "",
+    severity: str = "info",
+) -> None:
+    execute(
+        "INSERT INTO audit_log(ts, username, ip, action, target, detail, severity) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (now(), username, ip, action, target, detail[:4000], severity),
+    )

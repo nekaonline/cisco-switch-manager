@@ -1,0 +1,543 @@
+/* ===================================================================
+   نماهای غیرپیکربندی: داشبورد، دستگاه‌ها، اسکن، گزارش، تاریخچه، کاربران
+   =================================================================== */
+'use strict';
+
+const Views = {};
+
+/* ============================ داشبورد ============================ */
+Views.dashboard = async () => {
+  const d = await apiTry('/api/dashboard', {}, null);
+  if (!d) return '<div class="empty">بارگذاری داشبورد ناموفق بود.</div>';
+  State.dashboard = d;
+  const sev = d.severity_totals || {};
+  const critical = (sev.critical || 0) + (sev.high || 0);
+
+  const kpis = `
+    <div class="grid g4">
+      <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#7aa2ff">
+        ${icon('device', 22)}</div>
+        <div><div class="v">${fa(d.devices_total)}</div><div class="l">دستگاه ثبت‌شده</div></div></div>
+      <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">
+        ${icon('scan', 22)}</div>
+        <div><div class="v">${fa(d.avg_score)}</div><div class="l">میانگین امتیاز امنیتی</div></div></div>
+      <div class="kpi"><div class="ic" style="background:rgba(239,68,68,.16);color:#f87171">
+        ${icon('security', 22)}</div>
+        <div><div class="v">${fa(critical)}</div><div class="l">یافته بحرانی و بالا</div></div></div>
+      <div class="kpi"><div class="ic" style="background:rgba(139,92,246,.16);color:#c4b5fd">
+        ${icon('history', 22)}</div>
+        <div><div class="v">${fa(d.snapshots_total)}</div><div class="l">نسخه پیکربندی</div></div></div>
+    </div>`;
+
+  const devRows = (d.devices || []).map((x) => {
+    const score = x.risk_score;
+    const color = score < 0 ? '#64748b' : score >= 90 ? '#22c55e' : score >= 75 ? '#84cc16'
+      : score >= 60 ? '#f59e0b' : score >= 40 ? '#f97316' : '#ef4444';
+    return `<tr>
+      <td><b>${esc(x.name)}</b><div class="fs-s txt-3">${esc(x.site || '—')}</div></td>
+      <td class="mono">${esc(x.host || 'برون‌خط')}</td>
+      <td>${esc(x.model || '—')}</td>
+      <td class="mono">${esc(x.ios_version || '—')}</td>
+      <td><span class="badge ${x.last_status === 'online' ? 'ok' : 'info'}">
+        ${x.last_status === 'online' ? 'در دسترس' : 'نامشخص'}</span></td>
+      <td>${score < 0 ? '<span class="txt-3">اسکن نشده</span>'
+        : `<b style="color:${color}">${fa(score)}</b>`}</td>
+      <td class="fs-s txt-3">${timeAgo(x.last_sync)}</td>
+      <td><button class="btn sm" data-act="device-open" data-id="${x.id}">باز کردن</button></td>
+    </tr>`;
+  }).join('');
+
+  const changes = (d.recent_changes || []).map((c) => `
+    <div class="list-item">
+      <span class="badge ${c.status === 'ok' ? 'ok' : 'danger'}">
+        ${c.mode === 'apply' ? 'اعمال' : 'شبیه‌سازی'}</span>
+      <div><div class="ttl">${esc(c.device || '—')}</div>
+        <div class="sub">${esc(c.created_by || '')} · ${timeAgo(c.created_at)}</div></div>
+    </div>`).join('') || '<div class="empty">تغییری ثبت نشده است</div>';
+
+  const auditList = (d.recent_audit || []).map((a) => `
+    <div class="list-item">
+      <span class="badge ${a.severity === 'warning' ? 'warn' : 'info'}">${esc(a.action)}</span>
+      <div><div class="ttl">${esc(a.target || '—')}</div>
+        <div class="sub">${esc(a.username)} · ${timeAgo(a.ts)}</div></div>
+    </div>`).join('') || '<div class="empty">رویدادی ثبت نشده است</div>';
+
+  return kpis + `
+    <div class="grid g2 mt">
+      <div class="card"><div class="card-h"><h2>توزیع شدت یافته‌های امنیتی</h2>
+        <div class="d">مجموع یافته‌های آخرین اسکن همه دستگاه‌ها</div></div>
+        ${severityBars(sev)}
+        <div class="alert ${critical ? 'danger' : 'ok'} mt"><span class="ic">${critical ? '⚠️' : '✅'}</span>
+          <div>${critical ? `<b>${fa(critical)}</b> یافته با شدت بحرانی یا بالا نیازمند رسیدگی فوری است.`
+      : 'هیچ یافته بحرانی یا با شدت بالایی وجود ندارد.'}</div></div>
+      </div>
+      <div class="card"><div class="card-h"><h2>روند امتیاز امنیتی</h2>
+        <div class="d">${fa((d.trend || []).length)} اسکن اخیر</div></div>
+        ${sparkline(d.trend || [])}
+      </div>
+    </div>
+    <div class="card"><div class="card-h"><h2>دستگاه‌ها</h2><span class="sp"></span>
+      <button class="btn sm primary" data-act="device-new">+ افزودن دستگاه</button></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr>
+        <th>نام</th><th>آدرس</th><th>مدل</th><th>نسخه IOS</th><th>وضعیت</th>
+        <th>امتیاز امنیتی</th><th>آخرین همگام‌سازی</th><th></th></tr></thead>
+        <tbody>${devRows || '<tr><td colspan="8" class="empty">هنوز دستگاهی ثبت نشده است</td></tr>'}</tbody>
+      </table></div></div>
+    <div class="grid g2">
+      <div class="card"><div class="card-h"><h2>تغییرات اخیر</h2></div>${changes}</div>
+      <div class="card"><div class="card-h"><h2>رویدادهای سامانه</h2></div>${auditList}</div>
+    </div>`;
+};
+
+function sparkline(points) {
+  if (!points.length) return '<div class="empty">داده‌ای برای نمایش نیست</div>';
+  const w = 520, h = 150, pad = 10;
+  const xs = points.map((_, i) => pad + (i * (w - 2 * pad)) / Math.max(1, points.length - 1));
+  const ys = points.map((p) => h - pad - ((p.score || 0) / 100) * (h - 2 * pad));
+  const path = xs.map((x, i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${ys[i].toFixed(1)}`).join(' ');
+  const area = `${path} L${xs[xs.length - 1].toFixed(1)},${h - pad} L${xs[0].toFixed(1)},${h - pad} Z`;
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:150px" dir="ltr">
+    <defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4f7cff" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#4f7cff" stop-opacity="0"/></linearGradient></defs>
+    <path d="${area}" fill="url(#sg)"/>
+    <path d="${path}" fill="none" stroke="#4f7cff" stroke-width="2.4" stroke-linejoin="round"/>
+    ${xs.map((x, i) => `<circle cx="${x.toFixed(1)}" cy="${ys[i].toFixed(1)}" r="3" fill="#4f7cff"/>`).join('')}
+  </svg>`;
+}
+
+/* ============================ دستگاه‌ها ============================ */
+Views.devices = async () => {
+  await loadDevices();
+  const rows = State.devices.map((x) => `
+    <tr>
+      <td><b>${esc(x.name)}</b></td>
+      <td class="mono">${esc(x.host || '—')}</td>
+      <td class="mono">${fa(x.port)}</td>
+      <td class="mono">${esc(x.username || '—')}</td>
+      <td>${x.has_password ? '<span class="badge ok">ذخیره‌شده</span>'
+      : '<span class="badge warn">ثبت نشده</span>'}</td>
+      <td>${esc(x.site || '—')}</td>
+      <td class="fs-s txt-3">${timeAgo(x.last_sync)}</td>
+      <td class="row">
+        <button class="btn sm" data-act="device-open" data-id="${x.id}">انتخاب</button>
+        <button class="btn sm ghost" data-act="device-test" data-id="${x.id}">تست</button>
+        <button class="btn sm ghost" data-act="device-edit" data-id="${x.id}">ویرایش</button>
+        ${State.user.role === 'admin' ? `<button class="btn sm danger"
+          data-act="device-del" data-id="${x.id}">حذف</button>` : ''}
+      </td></tr>`).join('');
+
+  return `<div class="card"><div class="card-h"><h2>دستگاه‌ها</h2>
+    <div class="d">اعتبارنامه‌های دستگاه‌ها رمزنگاری‌شده ذخیره می‌شوند و هرگز به مرورگر بازگردانده نمی‌شوند.</div>
+    <span class="sp"></span>
+    <button class="btn sm primary" data-act="device-new">+ افزودن دستگاه</button></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>نام</th><th>آدرس</th><th>پورت</th><th>کاربر</th><th>گذرواژه</th><th>سایت</th>
+      <th>آخرین همگام‌سازی</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="8" class="empty">دستگاهی ثبت نشده است</td></tr>'}</tbody>
+    </table></div></div>`;
+};
+
+function deviceForm(d = {}) {
+  return `
+    ${F.grid(2,
+    F.text('', 'نام نمایشی', { value: d.name || '', required: true, ph: 'سوئیچ طبقه سوم' }),
+    F.text('', 'آدرس IP یا نام میزبان', { value: d.host || '', ph: '10.99.0.2' }))}
+    ${F.grid(3,
+      F.num('', 'پورت SSH', { value: d.port || 22, min: 1, max: 65535 }),
+      F.text('', 'نام کاربری دستگاه', { value: d.username || '', ph: 'netadmin' }),
+      F.select('', 'نوع دستگاه', [
+        { v: 'cisco_ios', t: 'Cisco IOS' }, { v: 'cisco_xe', t: 'Cisco IOS-XE' },
+        { v: 'cisco_nxos', t: 'Cisco NX-OS' }], { value: d.device_type || 'cisco_ios' }))}
+    ${F.grid(2,
+        F.pass('', 'گذرواژه SSH', { ph: d.has_password ? 'بدون تغییر' : '' }),
+        F.pass('', 'رمز enable (در صورت نیاز)', { ph: d.has_secret ? 'بدون تغییر' : '' }))}
+    ${F.grid(2,
+          F.text('', 'سایت / مکان', { value: d.site || '', ph: 'ساختمان مرکزی' }),
+          F.text('', 'برچسب‌ها', { value: d.tags || '', ph: 'access,floor3' }))}
+    ${F.area('', 'یادداشت', { value: d.notes || '', rows: 2 })}
+    <div class="alert info"><span class="ic">🔒</span><div>
+      گذرواژه‌ها با الگوریتم Fernet (AES-128-CBC + HMAC) رمزنگاری و در پایگاه داده محلی
+      ذخیره می‌شوند. برای کار برون‌خط می‌توانید آدرس و گذرواژه را خالی بگذارید.</div></div>`;
+}
+
+function readDeviceForm() {
+  const inputs = document.querySelectorAll('#modalBody input, #modalBody select, #modalBody textarea');
+  const v = Array.from(inputs).map((i) => i.value);
+  return {
+    name: v[0], host: v[1], port: Number(v[2] || 22), username: v[3], device_type: v[4],
+    password: v[5], secret: v[6], site: v[7], tags: v[8], notes: v[9],
+  };
+}
+
+/* ============================ اسکن امنیتی ============================ */
+Views.scan = async () => {
+  if (!State.deviceId) return noDevice();
+  const list = await apiTry(`/api/devices/${State.deviceId}/scans`, {}, null);
+  const history = (list && list.items) || [];
+  let scan = State.scan;
+  if (!scan && history.length) {
+    const full = await apiTry(`/api/scans/${history[0].id}`, {}, null);
+    if (full) {
+      scan = { score: full.score, grade: full.grade, counts: full.counts, findings: full.findings };
+      scan.total = full.findings.length;
+      State.scan = scan;
+    }
+  }
+
+  const head = `<div class="card"><div class="card-h"><h2>اسکن امنیتی و ارزیابی ریسک</h2>
+    <div class="d">${fa((State.meta && State.meta.rules_count) || 0)} قاعده بر پایه CIS Cisco IOS Benchmark، NIST SP 800-53 و راهنمای سخت‌سازی سیسکو</div>
+    <span class="sp"></span>
+    <button class="btn sm" data-act="scan-run" data-source="latest">🔍 اسکن آخرین نسخه</button>
+    <button class="btn sm" data-act="scan-run" data-source="intent">🧩 اسکن پیکربندی در حال ویرایش</button>
+    <button class="btn sm primary" data-act="scan-run" data-source="live">📡 اسکن زنده از دستگاه</button>
+    </div></div>`;
+
+  if (!scan) {
+    return head + `<div class="card"><div class="empty">
+      <div style="font-size:34px">🔍</div>
+      هنوز اسکنی انجام نشده است. یکی از گزینه‌های بالا را انتخاب کنید.</div></div>`;
+  }
+
+  const groups = {};
+  (scan.findings || []).forEach((f) => {
+    (groups[f.category_fa] = groups[f.category_fa] || []).push(f);
+  });
+
+  const findingsHtml = Object.keys(groups).map((cat) => `
+    <div class="sec-divider">${esc(cat)} — ${fa(groups[cat].length)} یافته</div>
+    ${groups[cat].map(findingCard).join('')}`).join('');
+
+  return head + `
+    <div class="grid g2">
+      <div class="card"><div class="card-h"><h2>وضعیت کلی</h2></div>
+        <div class="row" style="gap:26px">
+          ${gauge(scan.score, scan.grade)}
+          <div style="flex:1;min-width:200px">
+            ${severityBars(scan.counts)}
+            <div class="fs-s txt-3 mt-s">
+              ${fa(scan.checks_run || (State.meta ? State.meta.rules_count : 0))} بررسی اجرا شد ·
+              ${fa(scan.total || 0)} یافته
+            </div>
+          </div>
+        </div>
+        <div class="row mt">
+          <button class="btn sm" data-act="remediation">🛠 ساخت اسکریپت اصلاح</button>
+          <button class="btn sm ghost" data-act="report-open" data-kind="security">📄 گزارش کامل</button>
+          <button class="btn sm ghost" data-act="report-csv" data-kind="security">⬇ خروجی CSV</button>
+        </div>
+      </div>
+      <div class="card"><div class="card-h"><h2>تاریخچه اسکن</h2></div>
+        ${history.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr>
+          <th>زمان</th><th>امتیاز</th><th>رتبه</th><th>بحرانی</th><th>بالا</th><th></th></tr></thead>
+          <tbody>${history.slice(0, 12).map((h) => `<tr>
+            <td>${dateFa(h.created_at)}</td><td><b>${fa(h.score)}</b></td>
+            <td><span class="badge ${h.grade === 'A' ? 'ok' : h.grade === 'F' ? 'danger' : 'warn'}">${esc(h.grade)}</span></td>
+            <td>${fa((h.counts || {}).critical || 0)}</td><td>${fa((h.counts || {}).high || 0)}</td>
+            <td><button class="btn sm ghost" data-act="scan-open" data-id="${h.id}">نمایش</button></td>
+          </tr>`).join('')}</tbody></table></div>` : '<div class="empty">تاریخچه‌ای موجود نیست</div>'}
+      </div>
+    </div>
+    <div class="card"><div class="card-h"><h2>یافته‌ها</h2>
+      <div class="d">مرتب‌شده بر اساس شدت؛ هر یافته شامل توضیح، موارد متأثر و دستور اصلاح است.</div></div>
+      ${findingsHtml || '<div class="empty">🎉 هیچ ایرادی یافت نشد.</div>'}</div>`;
+};
+
+function findingCard(f) {
+  const rem = (f.remediation || []).join('\n');
+  return `<div class="finding ${esc(f.severity)}">
+    <h4><span class="badge ${esc(f.severity)}">${esc(f.severity_fa)}</span>
+      <span class="mono fs-s">${esc(f.rule_id)}</span> ${esc(f.title)}</h4>
+    <div class="dsc">${esc(f.detail)}</div>
+    ${f.affected && f.affected.length ? `<div class="affected">
+      ${f.affected.slice(0, 20).map((a) => `<span>${esc(a)}</span>`).join('')}
+      ${f.affected_count > 20 ? `<span>+${fa(f.affected_count - 20)}</span>` : ''}</div>` : ''}
+    <div class="meta"><span>مرجع: ${esc(f.reference || '—')}</span>
+      <span>دسته: ${esc(f.category_fa)}</span>
+      ${f.affected_count ? `<span>${fa(f.affected_count)} مورد متأثر</span>` : ''}</div>
+    ${rem ? `<div class="rem"><details><summary>مشاهده دستور اصلاح</summary>
+      <div class="code" style="max-height:220px;margin-top:8px">${highlight(rem)}</div>
+      <button class="btn sm mt-s" data-copy="${attr(rem)}">📋 کپی دستورها</button>
+      </details></div>` : ''}</div>`;
+}
+
+/* ============================ پیکربندی تولیدشده ============================ */
+Views.preview = async () => {
+  if (!State.deviceId) return noDevice();
+  const gen = await apiTry(`/api/devices/${State.deviceId}/generate`,
+    { method: 'POST', body: {} }, 'در حال تولید پیکربندی…');
+  if (!gen) return '<div class="empty">تولید پیکربندی ناموفق بود.</div>';
+  State.lastGenerate = gen;
+
+  const tabs = gen.sections.map((s, i) =>
+    `<button class="${i === 0 ? 'active' : ''}" data-sec-tab="${i}">${esc(s.title)}</button>`).join('');
+  const panes = gen.sections.map((s, i) =>
+    `<div data-sec-pane="${i}" class="${i === 0 ? '' : 'hidden'}">
+      ${s.warnings && s.warnings.length ? `<div class="alert warn"><span class="ic">⚠️</span>
+        <div>${s.warnings.map((w) => esc(w)).join('<br>')}</div></div>` : ''}
+      <div class="code">${highlight(s.text)}</div></div>`).join('');
+
+  return `
+    ${gen.errors && gen.errors.length ? `<div class="alert danger"><span class="ic">⛔</span>
+      <div>${gen.errors.map((e) => `${esc(e.section)} — ${esc(e.field)}: ${esc(e.message)}`).join('<br>')}</div></div>` : ''}
+    ${gen.warnings && gen.warnings.length ? `<div class="alert warn"><span class="ic">⚠️</span>
+      <div><b>${fa(gen.warnings.length)} هشدار:</b><br>
+      ${gen.warnings.map((w) => esc(w)).join('<br>')}</div></div>` : ''}
+    <div class="card"><div class="card-h"><h2>پیکربندی تولیدشده</h2>
+      <div class="d">${fa((gen.config || '').split('\n').length)} خط — ${fa((gen.delta || []).length)} دستور تفاوت با نسخه فعلی دستگاه</div>
+      <span class="sp"></span>
+      <button class="btn sm" data-act="copy-config">📋 کپی کل</button>
+      <button class="btn sm" data-act="download-config">⬇ دانلود</button>
+      <button class="btn sm primary" data-act="apply-config">🚀 اعمال روی دستگاه</button></div>
+      <div class="pill-tabs mb">${tabs}</div>
+      ${panes}</div>
+    ${(gen.delta || []).length ? `<div class="card"><div class="card-h">
+      <h2>دستورهای تفاضلی</h2><span class="sp"></span>
+      <button class="btn sm" data-act="copy-delta">📋 کپی</button></div>
+      <div class="code">${highlight(gen.delta.join('\n'))}</div></div>` : ''}
+    ${(gen.diff || []).length ? `<div class="card"><div class="card-h">
+      <h2>مقایسه با آخرین نسخه دستگاه</h2></div>
+      ${renderDiff(gen.diff.filter((x) => x.type !== 'same').slice(0, 500))}</div>` : ''}`;
+};
+
+/* ============================ وضعیت زنده ============================ */
+Views.live = async () => {
+  if (!State.deviceId) return noDevice();
+  const dev = State.devices.find((d) => d.id === State.deviceId);
+  if (!dev || !dev.host) {
+    return `<div class="card"><div class="empty">
+      این دستگاه آدرس شبکه ندارد (حالت برون‌خط). برای مشاهده وضعیت زنده،
+      آدرس و اعتبارنامه را در بخش دستگاه‌ها ثبت کنید.</div></div>`;
+  }
+  const data = await apiTry(`/api/devices/${State.deviceId}/live`, {}, 'در حال اتصال به دستگاه…');
+  if (!data) return '<div class="empty">دریافت وضعیت زنده ناموفق بود.</div>';
+  State.live = data;
+
+  const statusBadge = (s) => ({
+    connected: '<span class="badge ok">متصل</span>',
+    notconnect: '<span class="badge info">بدون اتصال</span>',
+    disabled: '<span class="badge warn">غیرفعال</span>',
+    'err-disabled': '<span class="badge danger">Err-Disabled</span>',
+  }[s] || `<span class="badge info">${esc(s)}</span>`);
+
+  const ports = (data.ports || []).map((p) => `<tr>
+    <td class="mono">${esc(p.port)}</td><td>${esc(p.name || '—')}</td>
+    <td>${statusBadge(p.status)}</td><td class="mono">${esc(p.vlan)}</td>
+    <td class="mono">${esc(p.duplex)}</td><td class="mono">${esc(p.speed)}</td>
+    <td class="fs-s">${esc(p.type)}</td></tr>`).join('');
+
+  const vlans = (data.vlans || []).map((v) => `<tr>
+    <td class="mono">${fa(v.id)}</td><td>${esc(v.name)}</td>
+    <td><span class="badge ${v.status === 'active' ? 'ok' : 'warn'}">${esc(v.status)}</span></td>
+    <td class="fs-s mono">${esc((v.ports || []).slice(0, 14).join(', ')) || '—'}</td></tr>`).join('');
+
+  const neighbors = (data.neighbors || []).map((n) => `<tr>
+    <td>${esc(n.device)}</td><td class="mono">${esc(n.ip || '—')}</td>
+    <td class="mono">${esc(n.local_port)}</td><td class="mono">${esc(n.remote_port)}</td>
+    <td class="fs-s">${esc(n.platform)}</td></tr>`).join('');
+
+  const psec = (data.port_security || []).map((p) => `<tr>
+    <td class="mono">${esc(p.port)}</td><td>${fa(p.max)}</td><td>${fa(p.current)}</td>
+    <td><b style="color:${p.violations ? 'var(--danger)' : 'var(--ok)'}">${fa(p.violations)}</b></td>
+    <td>${esc(p.action)}</td></tr>`).join('');
+
+  const errs = (data.errors || []).filter((e) =>
+    e.align_err + e.fcs_err + e.xmit_err + e.rcv_err > 0).map((e) => `<tr>
+    <td class="mono">${esc(e.port)}</td><td>${fa(e.align_err)}</td><td>${fa(e.fcs_err)}</td>
+    <td>${fa(e.xmit_err)}</td><td>${fa(e.rcv_err)}</td></tr>`).join('');
+
+  const up = (data.ports || []).filter((p) => p.status === 'connected').length;
+  return `<div class="grid g4 mb">
+      <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">⬆</div>
+        <div><div class="v">${fa(up)}</div><div class="l">پورت متصل</div></div></div>
+      <div class="kpi"><div class="ic" style="background:rgba(100,116,139,.2);color:#94a3b8">⬇</div>
+        <div><div class="v">${fa((data.ports || []).length - up)}</div><div class="l">پورت بدون اتصال</div></div></div>
+      <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#7aa2ff">🧩</div>
+        <div><div class="v">${fa((data.vlans || []).length)}</div><div class="l">VLAN فعال</div></div></div>
+      <div class="kpi"><div class="ic" style="background:rgba(139,92,246,.16);color:#c4b5fd">🖧</div>
+        <div><div class="v">${fa((data.macs || []).length)}</div><div class="l">آدرس MAC یادگرفته‌شده</div></div></div>
+    </div>
+    <div class="card"><div class="card-h"><h2>وضعیت پورت‌ها</h2><span class="sp"></span>
+      <button class="btn sm" data-act="live-refresh">↻ بازخوانی</button></div>
+      <div class="tbl-wrap" style="max-height:460px"><table class="tbl"><thead><tr>
+        <th>پورت</th><th>توضیح</th><th>وضعیت</th><th>VLAN</th><th>Duplex</th><th>سرعت</th><th>نوع</th>
+      </tr></thead><tbody>${ports || '<tr><td colspan="7" class="empty">داده‌ای دریافت نشد</td></tr>'}</tbody>
+      </table></div></div>
+    <div class="grid g2">
+      <div class="card"><div class="card-h"><h2>VLANهای فعال</h2></div>
+        <div class="tbl-wrap" style="max-height:340px"><table class="tbl"><thead><tr>
+          <th>شناسه</th><th>نام</th><th>وضعیت</th><th>پورت‌ها</th></tr></thead>
+          <tbody>${vlans || '<tr><td colspan="4" class="empty">—</td></tr>'}</tbody></table></div></div>
+      <div class="card"><div class="card-h"><h2>همسایه‌های CDP</h2></div>
+        <div class="tbl-wrap" style="max-height:340px"><table class="tbl"><thead><tr>
+          <th>دستگاه</th><th>آدرس</th><th>پورت محلی</th><th>پورت مقابل</th><th>پلتفرم</th></tr></thead>
+          <tbody>${neighbors || '<tr><td colspan="5" class="empty">همسایه‌ای یافت نشد</td></tr>'}</tbody>
+        </table></div></div>
+    </div>
+    <div class="grid g2">
+      <div class="card"><div class="card-h"><h2>وضعیت Port-Security</h2></div>
+        <div class="tbl-wrap" style="max-height:320px"><table class="tbl"><thead><tr>
+          <th>پورت</th><th>حداکثر</th><th>فعلی</th><th>تخلف</th><th>اقدام</th></tr></thead>
+          <tbody>${psec || '<tr><td colspan="5" class="empty">Port-Security فعال نیست</td></tr>'}</tbody>
+        </table></div></div>
+      <div class="card"><div class="card-h"><h2>خطاهای اینترفیس</h2>
+        <div class="d">شمارنده‌های غیرصفر می‌توانند نشانه کابل یا SFP معیوب باشند.</div></div>
+        <div class="tbl-wrap" style="max-height:320px"><table class="tbl"><thead><tr>
+          <th>پورت</th><th>Align</th><th>FCS</th><th>Xmit</th><th>Rcv</th></tr></thead>
+          <tbody>${errs || '<tr><td colspan="5" class="empty">✅ خطایی ثبت نشده است</td></tr>'}</tbody>
+        </table></div></div>
+    </div>`;
+};
+
+/* ============================ گزارش‌ها ============================ */
+Views.reports = async () => {
+  if (!State.deviceId) return noDevice();
+  const kinds = [
+    { id: 'security', title: 'گزارش ارزیابی امنیتی', desc: 'امتیاز، رتبه و یافته‌های تفصیلی با دستور اصلاح', icon: '🛡️', csv: true },
+    { id: 'compliance', title: 'گزارش انطباق', desc: 'درصد انطباق با CIS Benchmark و NIST SP 800-53', icon: '📋', csv: true },
+    { id: 'ports', title: 'گزارش جامع پورت‌ها', desc: 'فهرست کامل پورت‌ها، VLAN و حفاظت‌های فعال', icon: '🔌', csv: true },
+    { id: 'vlans', title: 'گزارش VLAN', desc: 'شبکه‌های مجازی، SVI و پورت‌های عضو', icon: '🧩', csv: false },
+    { id: 'changes', title: 'تاریخچه تغییرات', desc: 'تمام تغییرات پیکربندی و رویدادهای حسابرسی', icon: '🕓', csv: false },
+  ];
+  return `<div class="card"><div class="card-h"><h2>گزارش‌های مدیریتی</h2>
+    <div class="d">گزارش‌ها به زبان فارسی، راست‌چین و آماده چاپ تولید می‌شوند.</div></div>
+    <div class="field" style="max-width:420px"><label>مبنای گزارش</label>
+      <select id="reportSource">
+        <option value="device">آخرین پیکربندی خوانده‌شده از دستگاه</option>
+        <option value="intent">پیکربندی در حال ویرایش در سامانه</option>
+      </select></div>
+    <div class="grid g2">${kinds.map((k) => `
+      <div class="list-item">
+        <div style="font-size:22px;width:40px;text-align:center">${k.icon}</div>
+        <div><div class="ttl">${esc(k.title)}</div><div class="sub">${esc(k.desc)}</div></div>
+        <span class="sp"></span>
+        <button class="btn sm primary" data-act="report-open" data-kind="${k.id}">مشاهده</button>
+        ${k.csv ? `<button class="btn sm ghost" data-act="report-csv" data-kind="${k.id}">CSV</button>` : ''}
+      </div>`).join('')}</div>
+    <div class="alert info mt"><span class="ic">🖨️</span><div>
+      گزارش در زبانه جدید باز می‌شود؛ با Ctrl+P می‌توانید آن را به PDF تبدیل کنید.</div></div>
+  </div>`;
+};
+
+/* ============================ نسخه‌ها و تاریخچه ============================ */
+Views.snapshots = async () => {
+  if (!State.deviceId) return noDevice();
+  await loadSnapshots();
+  const rows = (State.snapshots || []).map((s) => `<tr>
+    <td>${dateFa(s.created_at)}</td><td>${esc(s.label || '—')}</td>
+    <td><span class="badge info">${esc({
+    ssh: 'SSH', upload: 'فایل', paste: 'متن',
+    'pre-apply': 'قبل از اعمال', 'post-apply': 'پس از اعمال',
+  }[s.source] || s.source)}</span></td>
+    <td>${fa(Math.round((s.size || 0) / 1024))} کیلوبایت</td>
+    <td>${esc(s.created_by || '—')}</td>
+    <td class="row">
+      <button class="btn sm ghost" data-act="snap-view" data-id="${s.id}">مشاهده</button>
+      <button class="btn sm" data-act="snap-load" data-id="${s.id}">بارگذاری در ویزارد</button>
+      <button class="btn sm ghost" data-act="snap-dl" data-id="${s.id}">دانلود</button>
+      ${State.user.role === 'admin' ? `<button class="btn sm danger"
+        data-act="snap-del" data-id="${s.id}">حذف</button>` : ''}
+    </td></tr>`).join('');
+
+  return `<div class="card"><div class="card-h"><h2>نسخه‌های پیکربندی</h2>
+    <div class="d">هر بازخوانی و هر اعمال، به‌صورت خودکار یک نسخه ثبت می‌کند.</div>
+    <span class="sp"></span>
+    <button class="btn sm" data-act="wiz-import">📄 بارگذاری متن پیکربندی</button>
+    <button class="btn sm primary" data-act="wiz-pull">♻️ بازخوانی از دستگاه</button></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>زمان</th><th>برچسب</th><th>منبع</th><th>حجم</th><th>کاربر</th><th></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="empty">نسخه‌ای ذخیره نشده است</td></tr>'}</tbody>
+    </table></div></div>`;
+};
+
+Views.audit = async () => {
+  const data = await apiTry('/api/audit?limit=300', {}, null);
+  const rows = ((data && data.items) || []).map((a) => `<tr>
+    <td>${dateFa(a.ts)}</td><td>${esc(a.username || '—')}</td>
+    <td><span class="badge ${a.severity === 'warning' ? 'warn' : 'info'}">${esc(a.action)}</span></td>
+    <td>${esc(a.target || '—')}</td>
+    <td class="fs-s txt-2">${esc((a.detail || '').slice(0, 180))}</td>
+    <td class="mono fs-s">${esc(a.ip || '—')}</td></tr>`).join('');
+  return `<div class="card"><div class="card-h"><h2>گزارش حسابرسی سامانه</h2>
+    <div class="d">تمام عملیات کاربران سامانه به‌همراه زمان، آدرس و جزئیات ثبت می‌شود.</div></div>
+    <div class="tbl-wrap" style="max-height:640px"><table class="tbl"><thead><tr>
+      <th>زمان</th><th>کاربر</th><th>عملیات</th><th>هدف</th><th>جزئیات</th><th>آدرس</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6" class="empty">رویدادی ثبت نشده است</td></tr>'}</tbody>
+    </table></div></div>`;
+};
+
+/* ============================ کاربران و تنظیمات ============================ */
+Views.users = async () => {
+  if (State.user.role !== 'admin') return '<div class="empty">این بخش فقط برای مدیران در دسترس است.</div>';
+  const data = await apiTry('/api/users', {}, null);
+  const roleFa = { admin: 'مدیر', operator: 'اپراتور', viewer: 'بیننده' };
+  const rows = ((data && data.items) || []).map((u) => `<tr>
+    <td><b>${esc(u.username)}</b></td><td>${esc(u.full_name || '—')}</td>
+    <td><span class="badge ${u.role === 'admin' ? 'accent' : 'info'}">${roleFa[u.role] || u.role}</span></td>
+    <td><span class="badge ${u.is_active ? 'ok' : 'danger'}">${u.is_active ? 'فعال' : 'غیرفعال'}</span></td>
+    <td class="fs-s txt-3">${timeAgo(u.last_login)}</td>
+    <td class="row">
+      <button class="btn sm ghost" data-act="user-edit" data-id="${u.id}">ویرایش</button>
+      <button class="btn sm danger" data-act="user-del" data-id="${u.id}">حذف</button></td>
+    </tr>`).join('');
+  return `<div class="card"><div class="card-h"><h2>کاربران سامانه</h2>
+    <div class="d">نقش‌ها: مدیر (دسترسی کامل) · اپراتور (پیکربندی و اعمال) · بیننده (فقط مشاهده)</div>
+    <span class="sp"></span>
+    <button class="btn sm primary" data-act="user-new">+ کاربر جدید</button></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>نام کاربری</th><th>نام کامل</th><th>نقش</th><th>وضعیت</th><th>آخرین ورود</th><th></th>
+    </tr></thead><tbody>${rows}</tbody></table></div></div>`;
+};
+
+Views.settings = async () => {
+  const s = await apiTry('/api/settings', {}, null) || {};
+  const isAdmin = State.user.role === 'admin';
+  return `<div class="card"><div class="card-h"><h2>تنظیمات سامانه</h2>
+    ${isAdmin ? '<span class="sp"></span><button class="btn sm primary" data-act="settings-save">💾 ذخیره</button>' : ''}
+    <div class="d">${isAdmin ? 'این تنظیمات روی رفتار پیش‌فرض ویزارد و اعمال پیکربندی اثر می‌گذارد.'
+      : 'فقط مدیران می‌توانند این تنظیمات را تغییر دهند.'}</div></div>
+    ${F.grid(2,
+      F.select('', 'بسته امنیتی پیش‌فرض', [
+        { v: 'baseline', t: 'پایه' }, { v: 'hardened', t: 'سخت‌شده' }, { v: 'zero-trust', t: 'اعتماد صفر' }],
+        { value: s.default_package || 'hardened', disabled: !isAdmin }),
+      F.num('', 'مدت پیش‌فرض شبکه ایمن (دقیقه)', {
+        value: s.default_safety_minutes || 5, min: 0, max: 60, disabled: !isAdmin }),
+      F.toggle('', 'اجبار شبکه ایمن هنگام اعمال', {
+        value: !!s.require_safety_reload, disabled: !isAdmin }),
+      F.toggle('', 'اسکن خودکار پس از هر اعمال', {
+        value: s.auto_scan_after_apply !== false, disabled: !isAdmin }),
+      F.num('', 'تعداد نسخه‌های نگه‌داری‌شده', {
+        value: s.snapshot_retention || 50, min: 5, max: 1000, disabled: !isAdmin }))}
+  </div>
+  <div class="card"><div class="card-h"><h2>حساب کاربری من</h2>
+    <div class="d">${esc(State.user.full_name || State.user.username)} — نقش:
+      ${esc({ admin: 'مدیر', operator: 'اپراتور', viewer: 'بیننده' }[State.user.role])}</div></div>
+    <div class="grid g3">
+      ${F.pass('', 'گذرواژه فعلی', { })}
+      ${F.pass('', 'گذرواژه جدید', { help: 'حداقل ۱۰ کاراکتر با ترکیب حروف، عدد و نماد' })}
+      ${F.pass('', 'تکرار گذرواژه جدید', {})}
+    </div>
+    <button class="btn primary" data-act="change-password">🔑 تغییر گذرواژه</button>
+  </div>
+  <div class="card"><div class="card-h"><h2>درباره سامانه</h2></div>
+    <div class="grid g3">
+      <div class="list-item"><div><div class="ttl">نسخه</div>
+        <div class="sub">${esc(State.app.version || '1.0.0')}</div></div></div>
+      <div class="list-item"><div><div class="ttl">قواعد امنیتی</div>
+        <div class="sub">${fa((State.meta && State.meta.rules_count) || 0)} قاعده فعال</div></div></div>
+      <div class="list-item"><div><div class="ttl">حالت اجرا</div>
+        <div class="sub">${State.app.read_only ? 'فقط خواندن' : 'کامل'}</div></div></div>
+    </div>
+    <div class="alert info mt"><span class="ic">📚</span><div>
+      مراجع به‌کاررفته: CIS Cisco IOS Benchmark، NIST SP 800-53،
+      Cisco Catalyst Hardening Guide و معماری Cisco IBNS 2.0.</div></div>
+  </div>`;
+};
+
+function noDevice() {
+  return `<div class="card"><div class="empty">
+    <div style="font-size:34px">🖧</div>
+    ابتدا یک دستگاه انتخاب یا ثبت کنید.
+    <div class="mt"><button class="btn primary" data-act="device-new">+ افزودن دستگاه</button></div>
+  </div></div>`;
+}
