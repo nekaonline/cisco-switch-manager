@@ -47,3 +47,57 @@ jobs:
           done
           chmod +x docs/api-smoke-test.sh
           ./docs/api-smoke-test.sh http://127.0.0.1:8099
+
+  windows:
+    name: آزمون روی ویندوز
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: نصب Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: نصب وابستگی‌ها
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: آزمون واحد
+        run: python -m unittest discover -s tests -v
+
+      - name: بررسی نحو اسکریپت‌های PowerShell
+        shell: pwsh
+        run: |
+          foreach ($f in @('run.ps1','install-service.ps1')) {
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile(
+                (Resolve-Path $f), [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Host $_.Message }
+              throw "$f دارای خطای نحوی است"
+            }
+            Write-Host "$f : نحو درست"
+          }
+
+      - name: راه‌اندازی سامانه روی ویندوز
+        shell: pwsh
+        run: |
+          $env:CSM_DATA_DIR = "$env:TEMP\csm-ci"
+          $p = Start-Process python -ArgumentList '-m','uvicorn','app.main:app',
+            '--host','127.0.0.1','--port','8099' -PassThru -NoNewWindow
+          $ok = $false
+          foreach ($i in 1..30) {
+            Start-Sleep -Seconds 2
+            try {
+              $r = Invoke-WebRequest 'http://127.0.0.1:8099/healthz' -UseBasicParsing
+              if ($r.StatusCode -eq 200) { $ok = $true; break }
+            } catch { }
+          }
+          if (-not $ok) { throw 'سامانه روی ویندوز بالا نیامد' }
+          $b = Invoke-RestMethod 'http://127.0.0.1:8099/api/bootstrap'
+          Write-Host "نسخه: $($b.app.version) | نیاز به راه‌اندازی: $($b.needs_setup)"
+          Stop-Process -Id $p.Id -Force

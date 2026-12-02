@@ -5,15 +5,39 @@
 """
 from __future__ import annotations
 
-import contextlib
 import base64
+import contextlib
 import hashlib
 import os
 import stat
+import subprocess
 
 from cryptography.fernet import Fernet, InvalidToken
 
 from .settings import KEY_PATH
+
+IS_WINDOWS = os.name == "nt"
+
+
+def _restrict_permissions() -> None:
+    """محدودسازی دسترسی فایل کلید به کاربر جاری.
+
+    روی لینوکس/مک با chmod 0600 و روی ویندوز با فهرست کنترل دسترسی (ACL) انجام
+    می‌شود؛ chmod روی ویندوز عملاً بی‌اثر است و فقط پرچم فقط-خواندنی را تغییر می‌دهد.
+    """
+    if not IS_WINDOWS:
+        with contextlib.suppress(OSError):
+            KEY_PATH.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0600
+        return
+    user = os.environ.get("USERNAME") or ""
+    if not user:
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        # حذف ارث‌بری و دادن دسترسی کامل فقط به کاربر جاری
+        subprocess.run(["icacls", str(KEY_PATH), "/inheritance:r",
+                        "/grant:r", f"{user}:(F)"],
+                       capture_output=True, timeout=10, check=False,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def _load_key() -> bytes:
@@ -27,8 +51,7 @@ def _load_key() -> bytes:
 
     key = Fernet.generate_key()
     KEY_PATH.write_bytes(key)
-    with contextlib.suppress(OSError):  # فایل‌سیستم‌های بدون پشتیبانی از chmod
-        KEY_PATH.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 0600
+    _restrict_permissions()
     return key
 
 

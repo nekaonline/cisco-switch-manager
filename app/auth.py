@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import hmac
+import os
 import re
 import secrets
 import subprocess
 import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -44,8 +46,26 @@ def client_ip(request: Request) -> str:
     return (request.client.host if request.client else "")[:45]
 
 
+IS_WINDOWS = os.name == "nt"
+# سه قالب پشتیبانی‌شده:
+#   ویندوز : 10.0.0.5        de-ad-be-ef-00-11   dynamic
+#   لینوکس : 10.0.0.5  ether de:ad:be:ef:00:11  C  eth0
+#   مک     : ? (10.0.0.5) at de:ad:be:ef:0:11 on en0
+# پیشوند اختیاری باید با فاصله تمام شود تا بخشی از خود IP بلعیده نشود.
 _ARP_LINE = re.compile(
-    r"^\S*\s*\(?(\d{1,3}(?:\.\d{1,3}){3})\)?\s.*?\b([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})\b")
+    r"^(?:\S+\s+)?\(?(\d{1,3}(?:\.\d{1,3}){3})\)?\s+.*?"
+    r"\b([0-9a-fA-F]{1,2}(?:[:-][0-9a-fA-F]{1,2}){5})\b")
+
+
+def normalize_mac(raw: str) -> str:
+    """یکسان‌سازی قالب MAC: حروف کوچک، دونقطه و اکتت‌های دورقمی."""
+    parts = re.split(r"[:-]", raw.strip())
+    if len(parts) != 6:
+        return ""
+    try:
+        return ":".join(f"{int(p, 16):02x}" for p in parts)
+    except ValueError:
+        return ""
 _MAC_CACHE: dict[str, tuple[str, float]] = {}
 _MAC_TTL = 120.0
 
@@ -64,34 +84,50 @@ def client_mac(ip: str) -> str:
     if cached and now - cached[1] < _MAC_TTL:
         return cached[0]
 
-    mac = ""
+    mac = _mac_from_proc(ip) or _mac_from_arp_command(ip)
+
+    _MAC_CACHE[ip] = (mac, now)
+    if len(_MAC_CACHE) > 512:
+        _MAC_CACHE.clear()
+    return mac
+
+
+def _mac_from_proc(ip: str) -> str:
+    """خواندن جدول ARP هسته لینوکس (روی ویندوز و مک وجود ندارد)."""
+    if not Path("/proc/net/arp").exists():
+        return ""
     try:
         with open("/proc/net/arp", encoding="utf-8") as fh:
             next(fh, None)  # سرآیند
             for line in fh:
                 parts = line.split()
                 if len(parts) >= 4 and parts[0] == ip and parts[3] != "00:00:00:00:00:00":
-                    mac = parts[3].lower()
-                    break
+                    return normalize_mac(parts[3])
     except OSError:
         pass
+    return ""
 
-    if not mac:
-        try:
-            out = subprocess.run(["arp", "-n", ip], capture_output=True, text=True,
-                                 timeout=1.5, check=False).stdout
-            for line in out.splitlines():
-                m = _ARP_LINE.match(line.strip())
-                if m and m.group(1) == ip:
-                    mac = m.group(2).lower()
-                    break
-        except (OSError, subprocess.SubprocessError):
-            pass
 
-    _MAC_CACHE[ip] = (mac, now)
-    if len(_MAC_CACHE) > 512:
-        _MAC_CACHE.clear()
-    return mac
+def _mac_from_arp_command(ip: str) -> str:
+    """اجرای دستور arp سیستم‌عامل.
+
+    ویندوز از سوئیچ `-a` و قالب `10.0.0.5   aa-bb-cc-dd-ee-ff   dynamic` استفاده
+    می‌کند؛ لینوکس و مک از `-n` و قالب دونقطه‌ای.
+    """
+    args = ["arp", "-a", ip] if IS_WINDOWS else ["arp", "-n", ip]
+    try:
+        completed = subprocess.run(
+            args, capture_output=True, text=True, timeout=2.0, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in completed.stdout.splitlines():
+        m = _ARP_LINE.match(line.strip())
+        if m and m.group(1) == ip:
+            mac = normalize_mac(m.group(2))
+            if mac and mac != "00:00:00:00:00:00":
+                return mac
+    return ""
 
 
 def client_fingerprint(request: Request) -> dict[str, str]:
