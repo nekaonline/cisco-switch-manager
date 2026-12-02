@@ -183,11 +183,64 @@ class TestWindowsLaunchers(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertTrue((ROOT / name).exists(), f"{name} وجود ندارد")
 
+    def test_ps1_files_have_utf8_bom(self):
+        """بدون BOM، powershell.exe نسخه ۵٫۱ فایل را با کدپیج ANSI می‌خواند و
+        متن فارسی خراب شده، اسکریپت در همان ابتدا می‌شکند."""
+        for name in ("run.ps1", "install-service.ps1"):
+            with self.subTest(file=name):
+                raw = (ROOT / name).read_bytes()
+                self.assertTrue(
+                    raw.startswith(b"\xef\xbb\xbf"),
+                    f"{name} باید UTF-8 با BOM ذخیره شود")
+
+    def test_ps1_content_is_valid_utf8(self):
+        for name in ("run.ps1", "install-service.ps1"):
+            with self.subTest(file=name):
+                raw = (ROOT / name).read_bytes()
+                raw[3:].decode("utf-8")  # در صورت خرابی استثنا می‌دهد
+
+    def test_bat_files_have_no_bom(self):
+        """برعکس ps1: BOM در ابتدای فایل bat توسط CMD اجرا می‌شود و خطا می‌دهد."""
+        for name in ("run.bat", "diagnose.bat"):
+            with self.subTest(file=name):
+                raw = (ROOT / name).read_bytes()
+                self.assertFalse(raw.startswith(b"\xef\xbb\xbf"),
+                                 f"{name} نباید BOM داشته باشد")
+
+    def test_bat_never_closes_silently(self):
+        """هر مسیر خروج با خطا باید pause داشته باشد تا کاربر پیام را ببیند."""
+        content = (ROOT / "run.bat").read_text(encoding="ascii")
+        self.assertIn(":fail", content, "برچسب خطا تعریف نشده")
+        fail_block = content.split(":fail", 1)[1]
+        self.assertIn("pause", fail_block, "مسیر خطا pause ندارد")
+        # هیچ exit /b غیرصفری نباید بدون عبور از :fail باشد
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("exit /b 1"):
+                self.assertIn(":fail", content[:content.index(line) + 1],
+                              "خروج با خطا باید از مسیر :fail عبور کند")
+
+    def test_diagnose_tool_exists(self):
+        path = ROOT / "diagnose.bat"
+        self.assertTrue(path.exists(), "ابزار عیب‌یابی وجود ندارد")
+        content = path.read_text(encoding="ascii")
+        for probe in ("UTF-8 BOM", "python --version", "ExecutionPolicy",
+                      "netstat", "healthz", "pause"):
+            with self.subTest(probe=probe):
+                self.assertIn(probe, content)
+
+    def test_bat_validates_project_folder(self):
+        content = (ROOT / "run.bat").read_text(encoding="ascii")
+        self.assertIn("app\\main.py", content,
+                      "راه‌انداز باید بررسی کند در پوشه درست اجرا شده است")
+
     def test_bat_is_pure_ascii(self):
         """CMD فایل bat یونیکد را روی همه نسخه‌های ویندوز درست نمی‌خواند."""
-        raw = (ROOT / "run.bat").read_bytes()
-        non_ascii = [b for b in raw if b > 127]
-        self.assertEqual(non_ascii, [], "run.bat باید فقط ASCII باشد")
+        for name in ("run.bat", "diagnose.bat"):
+            with self.subTest(file=name):
+                raw = (ROOT / name).read_bytes()
+                non_ascii = [b for b in raw if b > 127]
+                self.assertEqual(non_ascii, [], f"{name} باید فقط ASCII باشد")
 
     def test_bat_delegates_to_powershell(self):
         content = (ROOT / "run.bat").read_text(encoding="ascii")
@@ -200,14 +253,26 @@ class TestWindowsLaunchers(unittest.TestCase):
 
     def test_bat_parentheses_are_balanced(self):
         import re as _re
-        depth = 0
-        for line in (ROOT / "run.bat").read_text(encoding="ascii").splitlines():
-            code = line.split("rem ", 1)[0]
-            code = _re.sub(r"\^[()]", "", code)
-            code = _re.sub(r'"[^"]*"', '""', code)
-            depth += code.count("(") - code.count(")")
-            self.assertGreaterEqual(depth, 0, "پرانتز بسته بدون باز")
-        self.assertEqual(depth, 0, "بلوک‌های batch نامتوازن‌اند")
+        for name in ("run.bat", "diagnose.bat"):
+            with self.subTest(file=name):
+                depth = 0
+                for line in (ROOT / name).read_text(encoding="ascii").splitlines():
+                    code = line.split("rem ", 1)[0]
+                    code = _re.sub(r"\^[()]", "", code)
+                    code = _re.sub(r'"[^"]*"', '""', code)
+                    depth += code.count("(") - code.count(")")
+                    self.assertGreaterEqual(depth, 0, f"{name}: پرانتز بسته بدون باز")
+                self.assertEqual(depth, 0, f"{name}: بلوک‌ها نامتوازن‌اند")
+
+    def test_bat_goto_labels_exist(self):
+        import re as _re
+        for name in ("run.bat", "diagnose.bat"):
+            with self.subTest(file=name):
+                raw = (ROOT / name).read_text(encoding="ascii")
+                labels = set(_re.findall(r"^:(\w+)", raw, _re.M))
+                used = (set(_re.findall(r"goto :(\w+)", raw))
+                        | set(_re.findall(r"call :(\w+)", raw)))
+                self.assertEqual(used - labels, set(), f"{name}: برچسب تعریف‌نشده")
 
     def test_ps1_has_expected_parameters(self):
         content = (ROOT / "run.ps1").read_text(encoding="utf-8")
@@ -224,7 +289,7 @@ class TestWindowsLaunchers(unittest.TestCase):
         self.assertIn("-Remove", content)
 
     def test_windows_scripts_use_crlf(self):
-        for name in ("run.bat", "run.ps1", "install-service.ps1"):
+        for name in ("run.bat", "diagnose.bat", "run.ps1", "install-service.ps1"):
             with self.subTest(file=name):
                 raw = (ROOT / name).read_bytes()
                 self.assertIn(b"\r\n", raw, f"{name} باید پایان خط ویندوزی داشته باشد")
