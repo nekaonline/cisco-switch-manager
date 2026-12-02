@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -271,19 +272,20 @@ def _restore_replace(sess: dev.SwitchSession, raw_config: str,
         raise dev.DeviceError(
             "انتقال فایل در این نصب در دسترس نیست؛ از حالت «ادغام» استفاده کنید.") from exc
 
-    import os
     import tempfile
+    from pathlib import Path
 
     remote_name = "csm-restore.cfg"
-    tmp_dir = tempfile.mkdtemp(prefix="csm-restore-")
-    local_path = os.path.join(tmp_dir, remote_name)
-    with open(local_path, "w", encoding="utf-8") as fh:
-        fh.write(raw_config if raw_config.endswith("\n") else raw_config + "\n")
+    tmp_dir = Path(tempfile.mkdtemp(prefix="csm-restore-"))
+    local_path = tmp_dir / remote_name
+    local_path.write_text(
+        raw_config if raw_config.endswith("\n") else raw_config + "\n",
+        encoding="utf-8")
 
     output = ""
     try:
         result = file_transfer(
-            sess.conn, source_file=local_path, dest_file=remote_name,
+            sess.conn, source_file=str(local_path), dest_file=remote_name,
             file_system="flash:", direction="put", overwrite_file=True,
         )
         if not result.get("file_transferred") and not result.get("file_exists"):
@@ -305,11 +307,9 @@ def _restore_replace(sess: dev.SwitchSession, raw_config: str,
     except Exception as exc:
         raise dev.DeviceError(f"بازگردانی جایگزینی ناموفق بود: {exc}") from exc
     finally:
-        try:
-            os.remove(local_path)
-            os.rmdir(tmp_dir)
-        except OSError:  # pragma: no cover
-            pass
+        with contextlib.suppress(OSError):  # پاک‌سازی فایل موقت
+            local_path.unlink()
+            tmp_dir.rmdir()
 
     return {"output": output, "saved": save,
             "errors": dev.extract_cli_errors(output)}

@@ -78,14 +78,14 @@ async def security_headers(request: Request, call_next):
 
 
 @app.exception_handler(V.ValidationError)
-async def _validation_handler(request: Request, exc: V.ValidationError):
+async def _validation_handler(_request: Request, exc: V.ValidationError):
     return JSONResponse(status_code=400,
                         content={"detail": f"{exc.field}: {exc.message}",
                                  "field": exc.field})
 
 
 @app.exception_handler(dev.DeviceError)
-async def _device_handler(request: Request, exc: dev.DeviceError):
+async def _device_handler(_request: Request, exc: dev.DeviceError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
 
 

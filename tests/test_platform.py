@@ -73,7 +73,7 @@ class TestArpParsing(unittest.TestCase):
     def test_uses_correct_switch_per_platform(self):
         captured = {}
 
-        def fake_run(args, **kwargs):
+        def fake_run(args, **_kwargs):
             captured["args"] = args
             return subprocess.CompletedProcess(args=args, returncode=0, stdout="")
 

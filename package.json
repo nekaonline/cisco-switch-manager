@@ -1,0 +1,14 @@
+{
+  "name": "cisco-switch-manager-ui-audit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ابزار بازبینی خودکار رابط کاربری سامانه پیکربندی سوییچ سیسکو",
+  "type": "module",
+  "scripts": {
+    "audit:ui": "node docs/ui-audit.mjs",
+    "check:js": "for f in web/js/*.js; do node --check \"$f\" || exit 1; done"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.0"
+  }
+}

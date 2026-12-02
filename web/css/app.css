@@ -120,16 +120,23 @@ html[data-theme="light"] .topbar{background:rgba(255,255,255,.82)}
 .topbar .sub{font-size:11.5px;color:var(--text-3)}
 .topbar .sp{margin-right:auto}
 .content{padding:24px;flex:1;min-width:0}
-.burger{display:none}
+/* دکمه همبرگری کلاس .btn را هم دارد و .btn دیرتر اعلان می‌شود؛ بدون شناسه،
+   display:inline-flex آن بر display:none غلبه می‌کرد و دکمه در دسکتاپ می‌ماند. */
+#burger.burger{display:none}
 @media(max-width:1024px){
   .shell{grid-template-columns:1fr}
   .sidebar{position:fixed;right:-100%;top:0;width:var(--side);z-index:100;transition:.25s}
   .sidebar.open{right:0;box-shadow:var(--shadow)}
-  .burger{display:grid;place-items:center}
+  #burger.burger{display:inline-flex;place-items:center}
   .content{padding:16px}
 }
 .scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:90}
 .scrim.show{display:block}
+/* حتی اگر وضعیت منو اشتباه بماند، پوشش تیره نباید در دسکتاپ کلیک‌ها را بگیرد */
+@media(min-width:1025px){
+  .scrim,.scrim.show{display:none!important}
+  .sidebar.open{right:auto}
+}
 
 /* ============================ اجزای پایه ============================ */
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);

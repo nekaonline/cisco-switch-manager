@@ -335,9 +335,36 @@ Views.live = async () => {
       این دستگاه آدرس شبکه ندارد (حالت برون‌خط). برای مشاهده وضعیت زنده،
       آدرس و اعتبارنامه را در بخش دستگاه‌ها ثبت کنید.</div></div>`;
   }
-  const data = await apiTry(`/api/devices/${State.deviceId}/live`, {}, 'در حال اتصال به دستگاه…');
-  if (!data) return '<div class="empty">دریافت وضعیت زنده ناموفق بود.</div>';
-  State.live = data;
+  let data = State.live;
+  let failure = '';
+  if (!data || State.liveDeviceId !== State.deviceId) {
+    busy(true, 'در حال اتصال به دستگاه — ممکن است چند ثانیه طول بکشد…');
+    try {
+      data = await api(`/api/devices/${State.deviceId}/live`);
+      State.live = data;
+      State.liveDeviceId = State.deviceId;
+    } catch (err) {
+      failure = err.message;
+      data = null;
+    } finally {
+      busy(false);
+    }
+  }
+  if (!data) {
+    return `<div class="card"><div class="card-h"><h2>وضعیت زنده</h2>
+      <div class="d">اتصال مستقیم به ${esc(dev.name)} (${esc(dev.host)})</div>
+      <span class="sp"></span>
+      <button class="btn sm primary" data-act="live-refresh">↻ تلاش دوباره</button></div>
+      <div class="alert danger"><span class="ic">⛔</span><div>
+        <b>اتصال به دستگاه برقرار نشد.</b><br>${esc(failure)}</div></div>
+      <div class="alert info"><span class="ic">🔎</span><div>
+        موارد زیر را بررسی کنید:
+        <br>• دسترسی شبکه از این سرور به <span class="mono">${esc(dev.host)}</span>
+        <br>• فعال بودن SSH روی سوئیچ و درست بودن نام کاربری و گذرواژه
+        <br>• در بخش <b>دستگاه‌ها</b> دکمه «تست» را بزنید تا پیام دقیق خطا را ببینید
+        <br>• اگر دستگاه در دسترس نیست، از «بارگذاری متن/فایل» در ویزارد استفاده کنید
+      </div></div></div>`;
+  }
 
   const statusBadge = (s) => ({
     connected: '<span class="badge ok">متصل</span>',

@@ -22,6 +22,7 @@ const NAV = [
       { id: 'sec:dhcp', title: 'DHCP و ARP', icon: 'dhcp' },
       { id: 'sec:stp', title: 'درخت پوشا (STP)', icon: 'stp' },
       { id: 'sec:routing', title: 'مسیریابی و ACL', icon: 'routing' },
+      { id: 'sec:monitoring', title: 'لاگ و پایش', icon: 'monitor' },
       { id: 'sec:qos', title: 'کیفیت سرویس', icon: 'qos' },
     ]
   },
@@ -194,7 +195,12 @@ async function navigate(view) {
   document.getElementById('scrim').classList.remove('show');
 
   const root = document.getElementById('view');
-  root.innerHTML = '<div class="card"><div class="empty"><span class="spinner"></span></div></div>';
+  const navItem = NAV.flatMap((g) => g.items).find((i) => i.id === view);
+  const loadTitle = navItem ? navItem.title : (PAGE_META[view] || ['صفحه'])[0];
+  const slow = view === 'live' ? '<div class="fs-s txt-3 mt-s">اتصال SSH به دستگاه ممکن است چند ثانیه طول بکشد</div>' : '';
+  root.innerHTML = `<div class="card"><div class="empty">
+    <span class="spinner"></span>
+    <div class="mt-s">در حال بارگذاری ${esc(loadTitle)}…</div>${slow}</div></div>`;
 
   let html = '';
   if (view.startsWith('sec:')) {
@@ -276,7 +282,8 @@ async function loadSnapshots() {
 
 async function selectDevice(id, nav = true) {
   State.deviceId = Number(id) || null;
-  State.intent = null; State.scan = null; State.live = null; State.lastGenerate = null;
+  State.intent = null; State.scan = null; State.lastGenerate = null;
+  State.live = null; State.liveDeviceId = null;
   PortsUI.selected.clear();
   localStorage.setItem('csm-device', String(State.deviceId || ''));
   if (State.deviceId) await loadIntent();
@@ -611,7 +618,9 @@ async function handleAction(action, el, ev) {
     }
 
     /* ---------- زنده ---------- */
-    case 'live-refresh': await navigate('live'); break;
+    case 'live-refresh':
+      State.live = null; State.liveDeviceId = null;
+      await navigate('live'); break;
 
     /* ---------- نقش دستگاه، لینک، تاریخچه ---------- */
     case 'role-new': openRoleModal(); break;
@@ -800,13 +809,21 @@ async function previewSection(sectionKey) {
     'در حال تولید…');
   if (!res) return;
   const sec = (res.sections || [])[0];
+  const text = sec ? sec.text : '';
+  const hasCommands = text.split('\n').some((l) => l.trim() && !l.trim().startsWith('!'));
   openModal(sec ? sec.title : 'پیش‌نمایش',
     `${res.errors && res.errors.length ? `<div class="alert danger"><span class="ic">⛔</span><div>
       ${res.errors.map((e) => esc(e.field + ': ' + e.message)).join('<br>')}</div></div>` : ''}
      ${res.warnings && res.warnings.length ? `<div class="alert warn"><span class="ic">⚠️</span>
       <div>${res.warnings.map((w) => esc(w)).join('<br>')}</div></div>` : ''}
-     <div class="code">${highlight(sec ? sec.text : '')}</div>`,
-    [{ text: '📋 کپی', cls: 'primary', onClick: () => copyText(sec ? sec.text : '') },
+     ${hasCommands
+      ? `<div class="code">${highlight(text)}</div>`
+      : `<div class="alert info"><span class="ic">ℹ️</span><div>
+          این بخش در حال حاضر هیچ دستوری تولید نمی‌کند — یعنی یا غیرفعال است یا
+          هنوز مقداری برایش تعریف نشده. پس از تکمیل تنظیمات، دوباره پیش‌نمایش بگیرید.
+         </div></div>
+         ${text ? `<div class="code">${highlight(text)}</div>` : ''}`}`,
+    [{ text: '📋 کپی', cls: 'primary', onClick: () => copyText(text) },
      { text: 'بستن', cls: 'ghost' }], true);
 }
 
@@ -1518,14 +1535,28 @@ document.getElementById('modalBg').addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
-document.getElementById('burger').onclick = () => {
-  document.getElementById('sidebar').classList.toggle('open');
-  document.getElementById('scrim').classList.toggle('show');
-};
-document.getElementById('scrim').onclick = () => {
+/* ---------- منوی کناری (فقط در عرض‌های کوچک) ---------- */
+const MOBILE_BREAKPOINT = 1024;
+const isMobileLayout = () => window.innerWidth <= MOBILE_BREAKPOINT;
+
+function closeSidebar() {
   document.getElementById('sidebar').classList.remove('open');
   document.getElementById('scrim').classList.remove('show');
+}
+
+document.getElementById('burger').onclick = () => {
+  // در دسکتاپ منو همیشه باز است؛ باز و بسته کردن معنا ندارد و فقط پوشش تیره
+  // را روی صفحه می‌انداخت و کلیک‌ها را مسدود می‌کرد.
+  if (!isMobileLayout()) { closeSidebar(); return; }
+  const open = document.getElementById('sidebar').classList.toggle('open');
+  document.getElementById('scrim').classList.toggle('show', open);
 };
+document.getElementById('scrim').onclick = closeSidebar;
+
+// با بزرگ شدن پنجره، وضعیت منوی موبایل نباید روی دسکتاپ باقی بماند
+window.addEventListener('resize', () => {
+  if (!isMobileLayout()) closeSidebar();
+});
 
 document.getElementById('themeBtn').onclick = () => {
   const now = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';

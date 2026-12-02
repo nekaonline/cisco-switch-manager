@@ -354,6 +354,13 @@ def gen_interfaces(intent: dict) -> Section:
                           "VLAN سیاه‌چاله")
     allowed_all = sorted({V.vlan_id(v["id"], "VLAN") for v in vlans.get("list", [])} | {native})
 
+    if not ic.get("list"):
+        s.comment("هیچ پورتی تعریف نشده است.")
+        s.comment("از بخش «پورت‌ها و اینترفیس‌ها» دکمه «ساخت خودکار پورت‌ها» را بزنید،")
+        s.comment("یا پیکربندی فعلی دستگاه را بازخوانی کنید.")
+        s.warn("فهرست پورت‌ها خالی است؛ هیچ دستوری برای اینترفیس‌ها تولید نشد.")
+        return s
+
     unused: list[str] = []
     for port in ic.get("list", []):
         role = V.choice(port.get("role", "access-user"), "نقش پورت",
@@ -553,6 +560,9 @@ def _gen_dot1x_port(s: Section, intent: dict) -> None:
 # ============================================================= بخش: پورت‌چنل
 def gen_portchannels(intent: dict) -> Section:
     s = Section("portchannels", "پورت‌چنل (EtherChannel)")
+    if not intent.get("portchannels", {}).get("list"):
+        s.comment("هیچ پورت‌چنلی تعریف نشده است.")
+        return s
     for pc in intent.get("portchannels", {}).get("list", []):
         num = V.integer(pc.get("id"), "شماره پورت‌چنل", 1, 128)
         s.add(f"interface Port-channel{num}")

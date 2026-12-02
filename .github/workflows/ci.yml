@@ -48,6 +48,41 @@ jobs:
           chmod +x docs/api-smoke-test.sh
           ./docs/api-smoke-test.sh http://127.0.0.1:8099
 
+  ui:
+    name: بازبینی رابط کاربری در مرورگر
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: نصب وابستگی‌ها
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          npm install
+          npx playwright install --with-deps chromium
+
+      - name: راه‌اندازی سامانه و ساخت داده آزمایشی
+        run: |
+          CSM_DATA_DIR=/tmp/csm-ui python -m uvicorn app.main:app \
+            --host 127.0.0.1 --port 8099 &
+          for i in $(seq 1 40); do
+            curl -sf http://127.0.0.1:8099/healthz && break || sleep 1
+          done
+          chmod +x docs/api-smoke-test.sh
+          ./docs/api-smoke-test.sh http://127.0.0.1:8099
+
+      - name: بازبینی رابط کاربری در هفت عرض صفحه
+        run: npm run audit:ui -- http://127.0.0.1:8099
+
   windows:
     name: آزمون روی ویندوز
     runs-on: windows-latest
