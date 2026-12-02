@@ -35,6 +35,8 @@ param(
     [switch]$Remove
 )
 
+# اینجا Stop بی‌خطر است چون فقط cmdlet فراخوانی می‌شود، نه برنامه بومی.
+# اگر روزی فراخوانی بومی اضافه شد، باید مانند run.ps1 به Continue تغییر کند.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Set-Location -Path $PSScriptRoot

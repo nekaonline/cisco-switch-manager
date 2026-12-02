@@ -52,20 +52,13 @@ if "%RC%"=="0" goto :done
 echo.
 echo   ----------------------------------------------------------
 echo   [ERROR] The PowerShell launcher exited with code %RC%.
+echo   The message above explains why.
 echo   ----------------------------------------------------------
 echo.
-echo   Capturing details, please wait ...
-if not exist "%~dp0data" mkdir "%~dp0data" >nul 2>&1
-"%PS%" -NoProfile -ExecutionPolicy Bypass -NoLogo -Command ^
-  "$ErrorActionPreference='Continue'; try { & '%~dp0run.ps1' -Port %CSM_PORT% -BindHost %CSM_HOST% -NoBrowser } catch { $_ | Out-String } " > "%LOGFILE%" 2>&1
+echo   For a full diagnostic report, run:  diagnose.bat
 echo.
-echo   Last lines of the error log:
-echo   ----------------------------------------------------------
-powershell -NoProfile -Command "Get-Content '%LOGFILE%' -Tail 20" 2>nul
-echo   ----------------------------------------------------------
-echo   Full log saved to: %LOGFILE%
+echo   Trying the built-in launcher as a fallback ...
 echo.
-echo   Falling back to the built-in launcher ...
 echo.
 
 rem ======================================================================

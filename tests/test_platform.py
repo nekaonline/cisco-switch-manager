@@ -304,6 +304,52 @@ class TestWindowsLaunchers(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertRegex(text, rf"\{pattern}\s+text\s+eol=crlf")
 
+    def test_ps1_does_not_use_stop_error_action(self):
+        """باگ واقعی: Windows PowerShell 5.1 هر خروجی stderr از برنامه بومی را
+        وقتی $ErrorActionPreference روی Stop است به خطای کشنده تبدیل می‌کند.
+        پایتون هنگام بررسی نبودِ وابستگی و uvicorn برای تمام لاگ‌هایش از stderr
+        استفاده می‌کنند، پس اسکریپت در اجرای اول همان‌جا می‌مرد."""
+        content = (ROOT / "run.ps1").read_text(encoding="utf-8-sig")
+        for line in content.splitlines():
+            code = line.split("#", 1)[0]
+            if "$ErrorActionPreference" in code and "=" in code:
+                value = code.split("=", 1)[1].strip().strip("'\"")
+                self.assertNotEqual(
+                    value, "Stop",
+                    "run.ps1 نباید ErrorActionPreference را روی Stop بگذارد؛ "
+                    "stderr برنامه‌های بومی اسکریپت را می‌کشد")
+
+    def test_native_calls_go_through_safe_helper(self):
+        """هر فراخوانی برنامه بومی باید از Invoke-Native عبور کند یا stderr را
+        به جریان خروجی هدایت کند."""
+        content = (ROOT / "run.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("function Invoke-Native", content,
+                      "تابع اجرای امن برنامه بومی تعریف نشده")
+        offenders = []
+        for num, line in enumerate(content.splitlines(), 1):
+            code = line.split("#", 1)[0].strip()
+            if not code.startswith("& $"):
+                continue
+            if "2>&1" in code:
+                continue        # stderr به جریان خروجی هدایت شده
+            offenders.append(f"خط {num}: {code[:70]}")
+        self.assertEqual(offenders, [],
+                         "فراخوانی بومی بدون محافظت در برابر stderr:\n"
+                         + "\n".join(offenders))
+
+    def test_ps1_handles_pwsh7_native_preference(self):
+        content = (ROOT / "run.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("PSNativeCommandUseErrorActionPreference", content,
+                      "رفتار PowerShell 7.3+ برای کد خروج ناصفر مدیریت نشده")
+
+    def test_ps1_never_exits_without_explanation(self):
+        """هر مسیر خطا باید پیام و توقف داشته باشد تا پنجره بی‌صدا بسته نشود."""
+        content = (ROOT / "run.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("function Stop-WithError", content)
+        block = content.split("function Stop-WithError", 1)[1].split("\n}", 1)[0]
+        self.assertIn("Read-Host", block, "مسیر خطا منتظر کاربر نمی‌ماند")
+        self.assertIn("diagnose.bat", block, "به ابزار عیب‌یابی اشاره نشده")
+
     def test_windows_only_cmdlets_are_guarded(self):
         content = (ROOT / "run.ps1").read_text(encoding="utf-8")
         self.assertIn("Get-Command Get-NetTCPConnection", content,
