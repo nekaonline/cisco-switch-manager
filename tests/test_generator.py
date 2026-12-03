@@ -56,6 +56,27 @@ class TestManagementSection(unittest.TestCase):
         self.assertIn("permit host 192.168.50.10", cfg)
         self.assertIn(" access-class ACL-MGMT-ACCESS in", cfg)
 
+    def test_weak_rsa_key_length_rejected(self):
+        """کلید ۱۰۲۴ بیتی دیگر مجاز نیست؛ حداقل ۲۰۴۸ بیت باید اجباری باشد."""
+        it = base_intent()
+        it["management"]["ssh"]["key_modulus"] = 1024
+        out = generator.generate(it, ["management"])
+        self.assertTrue(out["errors"])
+
+    def test_weak_dh_min_size_rejected(self):
+        it = base_intent()
+        it["management"]["ssh"]["dh_min_size"] = 1024
+        out = generator.generate(it, ["management"])
+        self.assertTrue(out["errors"])
+
+    def test_mgmt_acl_with_mistyped_prefix_is_rejected_not_widened(self):
+        """اگر مدیر به‌جای 10.0.0.0/24 اشتباهاً 10.0.0.5/24 بزند، سامانه نباید
+        بی‌صدا کل زیرشبکه را مجاز کند — باید خطا بدهد."""
+        it = base_intent()
+        it["management"]["vty"]["allowed_sources"] = ["10.0.0.5/24"]
+        out = generator.generate(it, ["management"])
+        self.assertTrue(out["errors"])
+
     def test_telnet_emits_warning(self):
         it = base_intent()
         it["management"]["telnet_enabled"] = True

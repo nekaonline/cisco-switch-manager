@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import os
 import re
 import secrets
@@ -78,6 +79,13 @@ def client_mac(ip: str) -> str:
     خالی برمی‌گردد. این یک محدودیت ذاتی شبکه است، نه نقص سامانه.
     """
     if not ip or ip in ("127.0.0.1", "::1", ""):
+        return ""
+    try:
+        # ip از سرآیند X-Forwarded-For می‌آید (قابل جعل)؛ پیش از رسیدن به
+        # دستور سیستم‌عامل باید مطمئن شویم واقعاً یک آدرس IP است، نه یک
+        # رشته دلخواه که می‌تواند به‌عنوان آرگومان/سوئیچ دستور arp تفسیر شود.
+        ipaddress.ip_address(ip)
+    except ValueError:
         return ""
     now = time.monotonic()
     cached = _MAC_CACHE.get(ip)

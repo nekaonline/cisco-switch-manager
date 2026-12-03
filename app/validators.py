@@ -118,13 +118,22 @@ def ipv4_network(addr: object, mask: object, field: str) -> ipaddress.IPv4Networ
 
 
 def ipv4_or_cidr(value: object, field: str) -> str:
+    """آدرس تکی یا شبکه CIDR — برای ورودی‌های امنیتی‌حساس مثل ACL و اعتماد صفر.
+
+    عمداً strict است: اگر بیت‌های میزبان در ماسک شبکه صفر نباشند (مثل
+    ۱۰.۰.۰.۵/۲۴ به‌جای ۱۰.۰.۰.۰/۲۴)، خطا می‌دهد به‌جای آنکه بی‌صدا آن را به
+    آدرس شبکه گرد کند — یک اشتباه تایپی در پیشوند شبکه نباید بی‌سروصدا دامنه
+    یک قاعده ACL را گسترش دهد.
+    """
     text = _clean(value)
     try:
         if "/" in text:
-            return str(ipaddress.IPv4Network(text, strict=False))
+            return str(ipaddress.IPv4Network(text, strict=True))
         return str(ipaddress.IPv4Address(text))
     except ValueError:
-        raise ValidationError(field, "آدرس یا شبکه IPv4 نامعتبر است") from None
+        raise ValidationError(
+            field, "آدرس یا شبکه IPv4 نامعتبر است (برای شبکه، آدرس باید دقیقاً "
+            "آدرس شبکه باشد؛ مثال درست: 10.0.0.0/24)") from None
 
 
 def integer(value: object, field: str, lo: int, hi: int, default: int | None = None) -> int:

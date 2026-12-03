@@ -79,12 +79,3 @@ def decrypt(value: str | None) -> str:
         return _FERNET.decrypt(value[len(PREFIX):].encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError):
         return ""
-
-
-def mask(value: str | None, keep: int = 0) -> str:
-    """نمایش پوشانده‌شده برای رابط کاربری."""
-    if not value:
-        return ""
-    if keep <= 0:
-        return "••••••••"
-    return value[:keep] + "••••••"

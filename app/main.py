@@ -226,6 +226,14 @@ def device_credentials(row: dict[str, Any]) -> tuple[str, str]:
     return decrypt(row["password_enc"]), decrypt(row["secret_enc"])
 
 
+def intent_for_role(intent: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+    """نقش «بیننده» نباید رمز enable، کلید RADIUS/SNMP/NTP یا گذرواژه کاربران
+    محلی را — چه در مدل نیت خام و چه در متن پیکربندی تولیدشده — به‌صورت
+    متن‌باز ببیند؛ این دسترسی فقط برای اپراتور/مدیری که واقعاً قرار است
+    پیکربندی را اعمال کند لازم است."""
+    return history.mask_secret_fields(intent) if user["role"] == "viewer" else intent
+
+
 # ================================================================== صفحات
 @app.get("/", response_class=HTMLResponse)
 def index() -> FileResponse:
@@ -442,7 +450,7 @@ def api_device_delete(device_id: int, request: Request) -> dict[str, Any]:
 def api_device_test(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "operator", csrf=True)
     row = get_device(device_id)
-    info = dev.test_connection(row, decrypt(row["password_enc"]), decrypt(row["secret_enc"]))
+    info = dev.test_connection(row, *device_credentials(row))
     db.execute("UPDATE devices SET last_status='online', model=?, ios_version=?, "
                "serial=?, last_sync=? WHERE id=?",
                (info.get("model", ""), info.get("version", ""), info.get("serial", ""),
@@ -456,7 +464,7 @@ def api_device_pull(device_id: int, request: Request) -> dict[str, Any]:
     """بازخوانی پیکربندی فعلی از دستگاه، تحلیل و بارگذاری در ویزارد."""
     user = guard(request, "operator", csrf=True)
     row = get_device(device_id)
-    with dev.SwitchSession(row, decrypt(row["password_enc"]), decrypt(row["secret_enc"])) as sess:
+    with dev.SwitchSession(row, *device_credentials(row)) as sess:
         raw = sess.running_config()
         facts_hw = sess.facts()
     snap_id, parsed = store_snapshot(device_id, raw, "ssh", user["username"],
@@ -514,7 +522,7 @@ def api_device_live(device_id: int, request: Request) -> dict[str, Any]:
     """دریافت وضعیت زنده پورت‌ها، VLANها و همسایه‌ها."""
     guard(request, "viewer")
     row = get_device(device_id)
-    with dev.SwitchSession(row, decrypt(row["password_enc"]), decrypt(row["secret_enc"])) as sess:
+    with dev.SwitchSession(row, *device_credentials(row)) as sess:
         status = sess.interface_status()
         vlans = sess.vlan_brief()
         macs = sess.mac_table()
@@ -545,11 +553,11 @@ def api_device_live(device_id: int, request: Request) -> dict[str, Any]:
 # ================================================================ مدل نیت
 @app.get("/api/devices/{device_id}/intent")
 def api_intent_get(device_id: int, request: Request) -> dict[str, Any]:
-    guard(request)
+    user = guard(request)
     get_device(device_id)
     row = db.query_one("SELECT updated_at, updated_by FROM intents WHERE device_id=?",
                        (device_id,))
-    return {"intent": load_intent(device_id),
+    return {"intent": intent_for_role(load_intent(device_id), user),
             "updated_at": row["updated_at"] if row else None,
             "updated_by": row["updated_by"] if row else ""}
 
@@ -680,7 +688,7 @@ async def api_ports_generate(device_id: int, request: Request) -> dict[str, Any]
 # ============================================================ تولید و اعمال
 @app.post("/api/devices/{device_id}/generate")
 async def api_generate(device_id: int, request: Request) -> dict[str, Any]:
-    guard(request)
+    user = guard(request, csrf=True)
     get_device(device_id)
     data = await body_json(request)
     sections = data.get("sections") or None
@@ -689,7 +697,7 @@ async def api_generate(device_id: int, request: Request) -> dict[str, Any]:
     intent = load_intent(device_id)
     if isinstance(data.get("intent"), dict):
         intent = normalize(deep_merge(intent, data["intent"]))
-    result = generator.generate(intent, sections)
+    result = generator.generate(intent_for_role(intent, user), sections)
     snap = latest_snapshot(device_id)
     if snap:
         result["diff"] = generator.diff_configs(snap["raw_config"], result["config"])
@@ -733,7 +741,7 @@ async def api_apply(device_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400,
                             detail="دستورهای مسدودشده: " + "، ".join(blocked[:3]))
 
-    password, secret = decrypt(row["password_enc"]), decrypt(row["secret_enc"])
+    password, secret = device_credentials(row)
     with dev.SwitchSession(row, password, secret) as sess:
         before = sess.running_config()
         store_snapshot(device_id, before, "pre-apply", user["username"], "قبل از اعمال")
@@ -764,7 +772,7 @@ async def api_dry_run(device_id: int, request: Request) -> dict[str, Any]:
     row = get_device(device_id)
     data = await body_json(request)
     intent = load_intent(device_id)
-    result = generator.generate(intent, data.get("sections") or None)
+    result = generator.generate(intent_for_role(intent, user), data.get("sections") or None)
     snap = latest_snapshot(device_id)
     commands = (generator.delta_commands(snap["raw_config"], result["config"])
                 if snap else result["commands"])
@@ -866,7 +874,7 @@ def api_snapshot_load(snapshot_id: int, request: Request) -> dict[str, Any]:
 @app.post("/api/snapshots/{snapshot_id}/restore/preview")
 def api_restore_preview(snapshot_id: int, request: Request) -> dict[str, Any]:
     """پیش‌نمایش بازگردانی: چه دستورهایی ارسال می‌شود و چه ریسکی دارد."""
-    guard(request)
+    guard(request, csrf=True)
     row = get_snapshot(snapshot_id)
     preview = backup.restore_preview(row["raw_config"])
     current = latest_snapshot(row["device_id"])
@@ -1017,7 +1025,7 @@ async def api_backup_import(device_id: int, request: Request,
 @app.post("/api/devices/{device_id}/snapshots/compare")
 async def api_snapshot_compare(device_id: int, request: Request) -> dict[str, Any]:
     """مقایسه دو نسخه پشتیبان با یکدیگر."""
-    guard(request)
+    guard(request, csrf=True)
     get_device(device_id)
     data = await body_json(request)
     left = get_snapshot(V.integer(data.get("left"), "نسخه مبدأ", 1, 10**9))
@@ -1040,7 +1048,7 @@ async def api_snapshot_compare(device_id: int, request: Request) -> dict[str, An
 
 @app.post("/api/devices/{device_id}/diff")
 async def api_diff(device_id: int, request: Request) -> dict[str, Any]:
-    guard(request)
+    user = guard(request, csrf=True)
     get_device(device_id)
     data = await body_json(request)
     left = db.query_one("SELECT raw_config FROM snapshots WHERE id=?", (data.get("left"),))
@@ -1049,7 +1057,7 @@ async def api_diff(device_id: int, request: Request) -> dict[str, Any]:
                                  (data.get("right"),))
         right = right_row["raw_config"] if right_row else ""
     else:
-        right = generator.generate(load_intent(device_id))["config"]
+        right = generator.generate(intent_for_role(load_intent(device_id), user))["config"]
     return {"diff": generator.diff_configs(left["raw_config"] if left else "", right)}
 
 
@@ -1063,8 +1071,7 @@ async def api_scan(device_id: int, request: Request) -> dict[str, Any]:
                       ["latest", "live", "intent"], "latest")
 
     if source == "live":
-        with dev.SwitchSession(row, decrypt(row["password_enc"]),
-                               decrypt(row["secret_enc"])) as sess:
+        with dev.SwitchSession(row, *device_credentials(row)) as sess:
             raw = sess.running_config()
         snap_id, parsed = store_snapshot(device_id, raw, "ssh", user["username"], "اسکن زنده")
     elif source == "intent":
@@ -1439,10 +1446,11 @@ def api_intent_history(device_id: int, request: Request,
 
 @app.get("/api/history/{entry_id}")
 def api_history_entry(entry_id: int, request: Request) -> dict[str, Any]:
-    guard(request)
+    user = guard(request)
     entry = history.get_entry(entry_id)
     if not entry:
         raise HTTPException(status_code=404, detail="رکورد تاریخچه یافت نشد.")
+    entry["payload"] = intent_for_role(entry["payload"], user)
     return entry
 
 

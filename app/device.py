@@ -39,6 +39,9 @@ FORBIDDEN_PATTERNS = [
     r"^\s*boot\s+system\s+flash", r"^\s*copy\s+\S+\s+(flash|bootflash|nvram)",
     r"^\s*archive\s+tar", r"^\s*test\s+", r"^\s*tclsh\b", r"^\s*event manager\b",
     r"^\s*license\s+(clear|boot)", r"^\s*upgrade\b", r"^\s*software\s+install",
+    # سامانه هرگز خودش این دستورها را تولید نمی‌کند؛ مسدودسازی آن‌ها لایه دفاعی
+    # اضافه در برابر بازگردانی یک پیکربندی دست‌ساز/مخرب (نه خروجی واقعی دستگاه) است
+    r"^\s*crypto\s+key\s+zeroize\b", r"^\s*factory-reset\b", r"^\s*clear\s+config\b",
 ]
 _FORBIDDEN_RE = [re.compile(p, re.I) for p in FORBIDDEN_PATTERNS]
 

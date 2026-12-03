@@ -30,6 +30,34 @@ def _is_secret(path: str) -> bool:
     return last in SECRET_KEYS
 
 
+# مقداری که به‌جای رمز واقعی برای نقش «بیننده» نمایش داده می‌شود — به‌اندازه
+# کافی طولانی که از هر اعتبارسنج رمز (V.secret) با موفقیت عبور کند و موتور
+# تولید پیکربندی هشدار کاذب «رمز تعیین نشده» ندهد.
+MASK_PLACEHOLDER = "REDACTED-VIEWER-0000"
+
+
+def mask_secret_fields(value: Any) -> Any:
+    """جایگزینی بازگشتی مقادیر حساس مدل نیت با یک مقدار پوششی یکسان.
+
+    برای نمایش پیکربندی (یا پیش‌نمایش تولیدشده از آن) به کاربرانی با نقش
+    «بیننده» استفاده می‌شود که نباید رمز enable، کلید RADIUS/SNMP/NTP یا
+    گذرواژه کاربران محلی را به‌صورت متن‌باز ببینند، اما باید بتوانند ساختار
+    کلی پیکربندی را مرور کنند. رمز خالی («تعیین نشده») خالی باقی می‌ماند تا
+    هشدارهای مرتبط با نبود رمز هم‌چنان درست نمایش داده شوند.
+    """
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in SECRET_KEYS and isinstance(v, str) and v:
+                out[k] = MASK_PLACEHOLDER
+            else:
+                out[k] = mask_secret_fields(v)
+        return out
+    if isinstance(value, list):
+        return [mask_secret_fields(v) for v in value]
+    return value
+
+
 def _fmt(value: Any) -> str:
     if value is None:
         return "—"

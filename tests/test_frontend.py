@@ -36,6 +36,29 @@ def nav_view_ids() -> set[str]:
     return set(re.findall(r"id: '([\w:_]+)'", JS["app.js"].split("const PAGE_META", 1)[0]))
 
 
+def backend_interface_roles() -> set[str]:
+    block = SCHEMA_PY.split("INTERFACE_ROLES = [", 1)[1].split("]", 1)[0]
+    return set(re.findall(r'"id":\s*"([\w\-]+)"', block))
+
+
+def _js_object_keys(block: str) -> set[str]:
+    """کلیدهای یک شیء JS را استخراج می‌کند — چه با کوتیشن (برای کلید دارای خط‌تیره) چه بدون آن."""
+    keys = set()
+    for m in re.finditer(r"(?:'([^']+)'|([A-Za-z_]\w*))\s*:", block):
+        keys.add(m.group(1) or m.group(2))
+    return keys
+
+
+def frontend_role_fa_keys() -> set[str]:
+    block = JS["sections.js"].split("const ROLE_FA = {", 1)[1].split("};", 1)[0]
+    return _js_object_keys(block)
+
+
+def frontend_role_color_keys() -> set[str]:
+    block = JS["sections.js"].split("const ROLE_COLOR = {", 1)[1].split("};", 1)[0]
+    return _js_object_keys(block)
+
+
 class TestSectionWiring(unittest.TestCase):
     def test_every_backend_section_has_renderer(self):
         renderers = set(re.findall(r"^Sections\.(\w+)\s*=", JS["sections.js"], re.M))
@@ -65,6 +88,22 @@ class TestSectionWiring(unittest.TestCase):
         ordered = set(re.findall(r'"(\w+)"', block))
         self.assertEqual(sorted(backend_sections() - ordered), [],
                          "بخشی در SECTION_ORDER نیست و تولید نمی‌شود")
+
+    def test_every_interface_role_has_frontend_label_and_color(self):
+        """نقش فنی پورت در دو جا تکرار شده (schema.py و sections.js)؛ افزودن یک
+        نقش جدید بدون به‌روزرسانی هر دو باعث نمایش برچسب/رنگ خالی می‌شود."""
+        roles = backend_interface_roles()
+        self.assertTrue(roles, "هیچ نقش فنی در schema.py یافت نشد")
+        missing_fa = sorted(roles - frontend_role_fa_keys())
+        missing_color = sorted(roles - frontend_role_color_keys())
+        self.assertEqual(missing_fa, [], f"نقش بدون برچسب فارسی در ROLE_FA: {missing_fa}")
+        self.assertEqual(missing_color, [], f"نقش بدون رنگ در ROLE_COLOR: {missing_color}")
+
+    def test_no_orphan_frontend_role_labels(self):
+        """برعکس: کلیدی در ROLE_FA که دیگر در schema.py وجود ندارد (باقیمانده از حذف)."""
+        roles = backend_interface_roles()
+        orphans = sorted(frontend_role_fa_keys() - roles)
+        self.assertEqual(orphans, [], f"برچسب نقش بدون معادل در schema.py: {orphans}")
 
 
 class TestViewWiring(unittest.TestCase):

@@ -191,9 +191,7 @@ def gen_management(intent: dict) -> Section:
 
     if ssh.get("enabled", True):
         s.comment("=== SSH (تنها روش دسترسی مجاز) ===")
-        modulus = V.integer(ssh.get("key_modulus", 4096), "طول کلید RSA", 1024, 4096, 4096)
-        if modulus < 2048:
-            s.warn("طول کلید RSA کمتر از ۲۰۴۸ بیت امن نیست.")
+        modulus = V.integer(ssh.get("key_modulus", 4096), "طول کلید RSA", 2048, 4096, 4096)
         keyname = V.name(ssh.get("keypair_name", "SSH-KEY"), "نام کلید")
         s.comment(f"ساخت کلید RSA {modulus} بیتی (در صورت وجود، دوباره ساخته نمی‌شود)")
         s.add(f"crypto key generate rsa modulus {modulus} label {keyname}")
@@ -209,7 +207,7 @@ def gen_management(intent: dict) -> Section:
                   "ip ssh server algorithm kex ecdh-sha2-nistp521 ecdh-sha2-nistp384 "
                   "diffie-hellman-group14-sha1",
                   "ip ssh server algorithm hostkey rsa-sha2-512 rsa-sha2-256")
-        s.add(f"ip ssh dh min size {V.integer(ssh.get('dh_min_size', 2048), 'DH', 1024, 4096, 2048)}")
+        s.add(f"ip ssh dh min size {V.integer(ssh.get('dh_min_size', 2048), 'DH', 2048, 4096, 2048)}")
         s.add("ip ssh logging events")
     s.blank()
 

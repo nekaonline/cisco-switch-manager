@@ -703,7 +703,7 @@ def list_alerts(status: str = "", severity: str = "", device_id: int | None = No
 def summary() -> dict[str, Any]:
     rows = db.query(
         "SELECT severity, COUNT(*) c FROM alerts WHERE status='active' GROUP BY severity")
-    counts = {k: 0 for k in SEVERITY_FA}
+    counts = dict.fromkeys(SEVERITY_FA, 0)
     for r in rows:
         counts[r["severity"]] = r["c"]
     total_active = sum(counts.values())

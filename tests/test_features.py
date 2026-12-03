@@ -353,6 +353,50 @@ class TestIntentHistory(unittest.TestCase):
         self.assertEqual(changes[0]["after"], "••••••")
         self.assertNotIn("NewSecret123", str(changes))
 
+    def test_mask_secret_fields_replaces_nested_secrets(self):
+        """برای نقش «بیننده»: هیچ رمز واقعی نباید در خروجی باقی بماند."""
+        intent = {
+            "system": {"enable_secret": "TopSecret123", "hostname": "SW1",
+                       "users": [{"username": "a", "secret": "UserPass123"},
+                                 {"username": "b", "secret": ""}]},
+            "aaa": {"radius_servers": [{"name": "R1", "key": "RadiusKey123"}]},
+        }
+        masked = history.mask_secret_fields(intent)
+        self.assertEqual(masked["system"]["hostname"], "SW1")
+        self.assertNotEqual(masked["system"]["enable_secret"], "TopSecret123")
+        self.assertEqual(masked["system"]["enable_secret"], history.MASK_PLACEHOLDER)
+        self.assertEqual(masked["system"]["users"][0]["secret"], history.MASK_PLACEHOLDER)
+        self.assertEqual(masked["system"]["users"][1]["secret"], "",
+                         "رمز خالی باید خالی بماند تا هشدار «رمز تعیین نشده» درست کار کند")
+        self.assertEqual(masked["aaa"]["radius_servers"][0]["key"], history.MASK_PLACEHOLDER)
+        dumped = str(masked)
+        self.assertNotIn("TopSecret123", dumped)
+        self.assertNotIn("UserPass123", dumped)
+        self.assertNotIn("RadiusKey123", dumped)
+
+    def test_mask_secret_fields_does_not_mutate_original(self):
+        intent = {"system": {"enable_secret": "Real123"}}
+        history.mask_secret_fields(intent)
+        self.assertEqual(intent["system"]["enable_secret"], "Real123")
+
+    def test_mask_placeholder_passes_secret_validator(self):
+        """مقدار پوششی باید از اعتبارسنج رمز هم عبور کند تا تولید پیکربندی
+        پیش‌نمایش برای «بیننده» با خطا متوقف نشود."""
+        self.assertEqual(V.secret(history.MASK_PLACEHOLDER, "رمز", min_len=10),
+                         history.MASK_PLACEHOLDER)
+
+    def test_masked_intent_generates_without_secret_leak_in_config(self):
+        it = schema.new_intent()
+        it["system"]["hostname"] = "SW-MASK-TEST"
+        it["system"]["enable_secret"] = "RealEnableSecret99"
+        it["system"]["users"] = [{"username": "netadmin", "privilege": 15,
+                                  "secret": "RealUserSecret99", "algorithm": "sha256"}]
+        masked_it = history.mask_secret_fields(it)
+        cfg = generator.generate(masked_it, ["system"])["config"]
+        self.assertNotIn("RealEnableSecret99", cfg)
+        self.assertNotIn("RealUserSecret99", cfg)
+        self.assertIn("enable algorithm-type sha256 secret", cfg)
+
     def test_boolean_rendered_in_persian(self):
         changes = history.diff_intent({"a": False}, {"a": True})
         self.assertEqual(changes[0]["after"], "فعال")

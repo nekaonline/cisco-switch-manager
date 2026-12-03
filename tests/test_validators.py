@@ -56,6 +56,19 @@ class TestNetworkValidators(unittest.TestCase):
         with self.assertRaises(V.ValidationError):
             V.ipv4_mask("255.0.255.0", "mask")
 
+    def test_ipv4_or_cidr_accepts_host_and_aligned_network(self):
+        self.assertEqual(V.ipv4_or_cidr("10.0.0.5", "src"), "10.0.0.5")
+        self.assertEqual(V.ipv4_or_cidr("10.99.0.0/24", "src"), "10.99.0.0/24")
+        self.assertEqual(V.ipv4_or_cidr("0.0.0.0/0", "src"), "0.0.0.0/0")
+
+    def test_ipv4_or_cidr_rejects_host_bits_set(self):
+        """اشتباه تایپی در پیشوند شبکه (مثل ۱۰.۰.۰.۵/۲۴ به‌جای ۱۰.۰.۰.۰/۲۴) نباید
+        بی‌صدا دامنه یک قاعده ACL امنیتی را به کل زیرشبکه گسترش دهد."""
+        with self.assertRaises(V.ValidationError):
+            V.ipv4_or_cidr("10.0.0.5/24", "src")
+        with self.assertRaises(V.ValidationError):
+            V.ipv4_or_cidr("192.168.1.100/28", "src")
+
     def test_vlan_reserved_range_rejected(self):
         self.assertEqual(V.vlan_id(10), 10)
         for bad in (0, 1002, 1005, 4095):
