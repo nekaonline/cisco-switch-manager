@@ -1,0 +1,1359 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>آموزش کامل سامانه هوشمند پیکربندی سوئیچ سیسکو</title>
+<style>
+@font-face { font-family: Vazirmatn; font-weight: 400; src: url('../web/fonts/Vazirmatn-400.woff2') format('woff2'); }
+@font-face { font-family: Vazirmatn; font-weight: 500; src: url('../web/fonts/Vazirmatn-500.woff2') format('woff2'); }
+@font-face { font-family: Vazirmatn; font-weight: 700; src: url('../web/fonts/Vazirmatn-700.woff2') format('woff2'); }
+@font-face { font-family: Vazirmatn; font-weight: 800; src: url('../web/fonts/Vazirmatn-800.woff2') format('woff2'); }
+
+@page { size: A4; margin: 18mm 16mm; }
+* { box-sizing: border-box; }
+body {
+  font-family: Vazirmatn, Tahoma, sans-serif; direction: rtl; margin: 0;
+  color: #1f2430; line-height: 2; font-size: 13.5px; background: #fff;
+}
+h1, h2, h3, h4 { font-family: Vazirmatn; font-weight: 800; color: #0f172a; }
+a { color: #4338ca; text-decoration: none; }
+code, .mono { font-family: "Courier New", monospace; direction: ltr; unicode-bidi: embed; }
+
+/* ---------------------------------------------------------------- جلد */
+.cover {
+  height: 273mm; display: flex; flex-direction: column; justify-content: center;
+  align-items: center; text-align: center; page-break-after: always;
+  background: linear-gradient(160deg,#101935,#1e3a8a 55%,#5b21b6);
+  color: #fff; margin: -18mm -16mm; padding: 18mm 16mm;
+}
+.cover .badge-fa { font-size: 15px; background: rgba(255,255,255,.14); padding: 6px 18px;
+  border-radius: 999px; margin-bottom: 26px; letter-spacing: .5px; }
+.cover h1 { font-size: 34px; color: #fff; margin: 0 0 14px; line-height: 1.6; }
+.cover .sub { font-size: 16px; opacity: .88; max-width: 560px; margin: 0 auto 30px; line-height: 2; }
+.cover .meta { font-size: 12.5px; opacity: .7; margin-top: 50px; }
+.cover .feats { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; max-width: 620px; }
+.cover .feats span { background: rgba(255,255,255,.12); padding: 6px 14px; border-radius: 999px; font-size: 12px; }
+
+/* ------------------------------------------------------------- فهرست */
+.toc { page-break-after: always; }
+.toc h1 { font-size: 24px; border-bottom: 3px solid #4f46e5; padding-bottom: 10px; margin-bottom: 20px; }
+.toc-part { font-weight: 800; font-size: 15px; color: #4338ca; margin: 18px 0 6px; }
+.toc ul { list-style: none; margin: 0; padding: 0; }
+.toc li { display: flex; justify-content: space-between; border-bottom: 1px dotted #d8dbe6;
+  padding: 5px 2px; font-size: 13px; }
+.toc li a { color: #1f2430; }
+
+/* --------------------------------------------------------- بخش‌ها */
+.part-title { page-break-before: always; background: linear-gradient(135deg,#1e3a8a,#5b21b6);
+  color: #fff; padding: 20px 26px; border-radius: 14px; margin: 0 0 22px; }
+.part-title .num { font-size: 12px; opacity: .8; }
+.part-title h1 { color: #fff; font-size: 22px; margin: 4px 0 6px; }
+.part-title .d { font-size: 12.5px; opacity: .85; }
+
+h2.sec { font-size: 18px; border-right: 5px solid #4f46e5; padding-right: 12px; margin: 30px 0 12px;
+  page-break-after: avoid; }
+h3.sub { font-size: 15px; color: #312e81; margin: 20px 0 8px; page-break-after: avoid; }
+p { margin: 8px 0; text-align: justify; }
+
+.box { border-radius: 12px; padding: 12px 16px; margin: 12px 0; font-size: 12.8px; line-height: 1.9; }
+.box.info { background: #eef2ff; border: 1px solid #c7d2fe; }
+.box.warn { background: #fffbeb; border: 1px solid #fde68a; }
+.box.danger { background: #fef2f2; border: 1px solid #fecaca; }
+.box.tip { background: #ecfdf5; border: 1px solid #a7f3d0; }
+.box b.tag { display: inline-block; margin-left: 6px; }
+
+/* ----------------------------------------------- کارت توضیح فیلد ورودی */
+.field { border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 14px; margin: 8px 0;
+  page-break-inside: avoid; background: #fafbff; }
+.field .fname { font-weight: 700; font-size: 13.3px; color: #111827; }
+.field .ftype { display: inline-block; font-size: 10.5px; background: #e0e7ff; color: #3730a3;
+  border-radius: 6px; padding: 1px 8px; margin-right: 8px; }
+.field .fdesc { font-size: 12.5px; color: #374151; margin-top: 4px; }
+.field .fexample { margin-top: 6px; font-size: 12px; background: #f1f5f9; border-radius: 8px;
+  padding: 6px 10px; display: inline-block; }
+.field .fexample b { color: #0f172a; }
+.field .fexample code { color: #be185d; font-weight: 700; }
+.field .fdefault { font-size: 11.5px; color: #6b7280; margin-top: 4px; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 10px 0; }
+th, td { padding: 7px 9px; border-bottom: 1px solid #eef0f5; text-align: right; }
+th { background: #f8f9fc; font-weight: 700; color: #374151; }
+tr:last-child td { border-bottom: none; }
+
+.steps { counter-reset: stepnum; }
+.step { border: 1px solid #e0e3ec; border-radius: 12px; padding: 14px 16px; margin: 14px 0;
+  page-break-inside: avoid; position: relative; padding-right: 50px; }
+.step::before { counter-increment: stepnum; content: counter(stepnum);
+  position: absolute; right: 12px; top: 14px; width: 28px; height: 28px; border-radius: 50%;
+  background: #4f46e5; color: #fff; display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: 13px; }
+.step h4 { margin: 0 0 6px; font-size: 14.5px; }
+
+.kbd { background: #1f2937; color: #f3f4f6; border-radius: 6px; padding: 1px 8px; font-size: 11.5px;
+  font-family: monospace; }
+
+.glossary dt { font-weight: 800; color: #1e1b4b; margin-top: 12px; font-size: 13.5px; }
+.glossary dd { margin: 4px 0 0; font-size: 12.8px; color: #374151; }
+
+.footer-note { font-size: 10.5px; color: #9ca3af; text-align: center; margin-top: 26px;
+  border-top: 1px solid #eef0f5; padding-top: 10px; }
+.pagebreak { page-break-before: always; }
+ul.plain { padding-right: 20px; margin: 8px 0; }
+ul.plain li { margin: 4px 0; }
+.two-col { display: flex; gap: 16px; }
+.two-col > div { flex: 1; }
+</style>
+</head>
+<body>
+
+<!-- ============================================================= جلد -->
+<div class="cover">
+  <div class="badge-fa">نسخه فارسی · راهنمای کاربری کامل</div>
+  <h1>سامانه هوشمند پیکربندی سوئیچ سیسکو</h1>
+  <div class="sub">
+    آموزش گام‌به‌گام همه بخش‌ها، منوها و فیلدهای ورودی برنامه — به‌گونه‌ای نوشته شده
+    که حتی اگر پیکربندی سوئیچ سیسکو را بلد نیستید و با اصطلاحات شبکه آشنا نیستید،
+    بتوانید با دنبال‌کردن آن یک سوئیچ را به‌صورت کامل، ایمن و حرفه‌ای پیکربندی کنید.
+  </div>
+  <div class="feats">
+    <span>ویزارد ۱۱ مرحله‌ای</span><span>مثال واقعی برای هر فیلد</span>
+    <span>واژه‌نامه ساده</span><span>پرسش‌های متداول</span><span>امنیت و سخت‌سازی</span>
+  </div>
+  <div class="meta">تهیه‌شده برای سامانه مدیریت پیکربندی سوئیچ سیسکو — نسخه فارسی و راست‌چین</div>
+</div>
+
+<!-- ========================================================== فهرست -->
+<div class="toc">
+<h1>فهرست مطالب</h1>
+
+<div class="toc-part">بخش اول — شروع به کار</div>
+<ul>
+<li><a href="#intro">۱. این سامانه چه کاری انجام می‌دهد؟</a></li>
+<li><a href="#setup">۲. نصب و راه‌اندازی اولیه</a></li>
+<li><a href="#ui">۳. آشنایی با صفحه اصلی</a></li>
+<li><a href="#devices">۴. افزودن اولین دستگاه (سوئیچ)</a></li>
+<li><a href="#start-source">۵. از کجا شروع کنم؟ سه راه برای شروع پیکربندی</a></li>
+</ul>
+
+<div class="toc-part">بخش دوم — ویزارد پیکربندی گام‌به‌گام (۱۱ مرحله)</div>
+<ul>
+<li><a href="#w1">مرحله ۱ — شروع و منبع</a></li>
+<li><a href="#w2">مرحله ۲ — انتخاب بسته امنیتی</a></li>
+<li><a href="#w3">مرحله ۳ — پایه سیستم</a></li>
+<li><a href="#w4">مرحله ۴ — دسترسی مدیریتی</a></li>
+<li><a href="#w5">مرحله ۵ — شبکه‌های مجازی (VLAN)</a></li>
+<li><a href="#w6">مرحله ۶ — پورت‌ها و اینترفیس‌ها</a></li>
+<li><a href="#w7">مرحله ۷ — DHCP و ARP</a></li>
+<li><a href="#w8">مرحله ۸ — امنیت لایه ۲</a></li>
+<li><a href="#w9">مرحله ۹ — اعتماد صفر (Zero-Trust)</a></li>
+<li><a href="#w10">مرحله ۱۰ — لاگ و پایش</a></li>
+<li><a href="#w11">مرحله ۱۱ — بازبینی و اعمال روی دستگاه</a></li>
+</ul>
+
+<div class="toc-part">بخش سوم — بخش‌های تکمیلی پیکربندی</div>
+<ul>
+<li><a href="#portchannel">پورت‌چنل (EtherChannel)</a></li>
+<li><a href="#routing">مسیریابی لایه ۳ و ACL سفارشی</a></li>
+<li><a href="#qos">کیفیت سرویس (QoS)</a></li>
+<li><a href="#external">دسترسی از خارج از شبکه</a></li>
+</ul>
+
+<div class="toc-part">بخش چهارم — نظارت، گزارش‌گیری و ابزارهای پیشرفته</div>
+<ul>
+<li><a href="#dashboard">داشبورد</a></li>
+<li><a href="#live">وضعیت زنده</a></li>
+<li><a href="#scan">اسکن امنیتی</a></li>
+<li><a href="#alerts">هشدارها و مانیتورینگ هوشمند</a></li>
+<li><a href="#topology">نقشه توپولوژی شبکه</a></li>
+<li><a href="#golden">پیکربندی طلایی</a></li>
+<li><a href="#links">سابقه لینک، دستگاه‌های متصل و ترافیک پورت</a></li>
+<li><a href="#reports">گزارش‌های مدیریتی</a></li>
+<li><a href="#backup">پشتیبان‌گیری و بازگردانی</a></li>
+<li><a href="#history">تاریخچه ویرایش پیکربندی</a></li>
+<li><a href="#audit">حسابرسی و سابقه ورود</a></li>
+</ul>
+
+<div class="toc-part">بخش پنجم — مدیریت سامانه</div>
+<ul>
+<li><a href="#users">کاربران و سطوح دسترسی</a></li>
+<li><a href="#portroles">نقش دستگاه‌های متصل به پورت</a></li>
+<li><a href="#settings">تنظیمات سامانه</a></li>
+</ul>
+
+<div class="toc-part">بخش ششم — مرجع و دانستنی‌ها</div>
+<ul>
+<li><a href="#glossary">واژه‌نامه ساده (برای غیرمتخصص)</a></li>
+<li><a href="#faq">پرسش‌های متداول</a></li>
+<li><a href="#checklist">سیاهه نهایی پیش از اعمال پیکربندی</a></li>
+</ul>
+</div>
+
+<!-- ===================================================== بخش اول ===================================================== -->
+<div class="part-title">
+  <div class="num">بخش اول</div>
+  <h1>شروع به کار</h1>
+  <div class="d">آشنایی با سامانه، نصب، و افزودن نخستین سوئیچ</div>
+</div>
+
+<h2 class="sec" id="intro">۱. این سامانه چه کاری انجام می‌دهد؟</h2>
+<p>
+این برنامه یک <b>دستیار هوشمند</b> برای پیکربندی سوئیچ‌های سیسکو (مدل‌های IOS و IOS-XE) است.
+به‌جای اینکه شما دستورهای خط‌فرمان (CLI) سیسکو را حفظ باشید یا بدانید دقیقاً چه چیزی باید
+تایپ کنید، شما فقط در یک سری فرم ساده و فارسی، اطلاعات شبکه خودتان را وارد می‌کنید —
+مثل اینکه چند VLAN نیاز دارید، کدام پورت به چه دستگاهی وصل است، و چه سطحی از امنیت
+می‌خواهید. سامانه از روی این اطلاعات، دستورهای <b>صحیح، استاندارد و امن</b> سیسکو را
+خودش می‌سازد.
+</p>
+<div class="box info">
+  <b class="tag">💡</b> اگر تا امروز هیچ‌وقت با خط فرمان سوئیچ سیسکو کار نکرده‌اید، جای نگرانی
+  نیست. همین یک جمله را به خاطر بسپارید: <b>«هر فرم را پر کنید، سامانه بقیه کار فنی را
+  انجام می‌دهد.»</b> در این آموزش، کنار هر فیلد ورودی، یک مثال واقعی می‌بینید.
+</div>
+<p>علاوه بر پیکربندی، این سامانه این کارها را هم برای شما انجام می‌دهد:</p>
+<ul class="plain">
+  <li><b>اسکن امنیتی خودکار</b> — بیش از ۶۰ قاعده را بررسی و امتیاز ۰ تا ۱۰۰ می‌دهد.</li>
+  <li><b>هشدار هوشمند</b> — اگر مشکلی فنی یا امنیتی پیش بیاید (مثلاً کابل معیوب یا حمله
+    حدس گذرواژه)، به شما اطلاع می‌دهد.</li>
+  <li><b>پشتیبان‌گیری و بازگردانی</b> — همیشه می‌توانید به یک نسخه قبلی برگردید.</li>
+  <li><b>گزارش‌گیری</b> — گزارش‌های آماده چاپ برای مستندسازی و ممیزی.</li>
+</ul>
+
+<h2 class="sec" id="setup">۲. نصب و راه‌اندازی اولیه</h2>
+<p>نصب سامانه (روی لینوکس، ویندوز یا مک) در فایل‌های <span class="mono">README.md</span>،
+<span class="mono">docs/INSTALL.md</span> و <span class="mono">docs/WINDOWS.md</span> به‌طور
+کامل توضیح داده شده است. پس از اجرای برنامه و بازکردن آدرس آن در مرورگر، نخستین صفحه‌ای
+که می‌بینید «راه‌اندازی اولیه» است:</p>
+
+<div class="steps">
+<div class="step"><h4>ساخت حساب مدیر</h4>
+  <p>نخستین‌بار که برنامه را باز می‌کنید، باید یک حساب <b>مدیر (Admin)</b> بسازید. این
+  حساب دسترسی کامل به همه بخش‌ها را دارد.</p>
+  <div class="field">
+    <div class="fname">نام کاربری <span class="ftype">الزامی</span></div>
+    <div class="fdesc">نام کاربری برای ورود به خود این برنامه (نه رمز سوئیچ).</div>
+    <div class="fexample">مثال: <code>admin</code> یا <code>netadmin</code></div>
+  </div>
+  <div class="field">
+    <div class="fname">نام کامل</div>
+    <div class="fdesc">نام نمایشی شما در بالای صفحه؛ اختیاری.</div>
+    <div class="fexample">مثال: <b>مدیر شبکه</b></div>
+  </div>
+  <div class="field">
+    <div class="fname">گذرواژه <span class="ftype">الزامی</span></div>
+    <div class="fdesc">گذرواژه ورود به برنامه. باید حداقل ۱۰ کاراکتر باشد و حداقل سه مورد
+      از این چهار دسته را داشته باشد: حرف کوچک، حرف بزرگ، عدد، نماد. گذرواژه‌های ساده
+      مثل «Password» یا «Cisco123» رد می‌شوند.</div>
+    <div class="fexample">مثال معتبر: <code>Netw0rk!Admin2024</code></div>
+  </div>
+</div>
+</div>
+<div class="box warn"><b class="tag">⚠️</b> این گذرواژه مخصوص <b>ورود به خود برنامه</b> است،
+  نه رمز عبور خود سوئیچ سیسکو. رمز سوئیچ را در مرحله «افزودن دستگاه» وارد می‌کنید.</div>
+
+<h2 class="sec" id="ui">۳. آشنایی با صفحه اصلی</h2>
+<p>پس از ورود، صفحه به سه قسمت اصلی تقسیم می‌شود:</p>
+<table>
+<thead><tr><th>بخش</th><th>محل</th><th>کاربرد</th></tr></thead>
+<tbody>
+<tr><td><b>نوار کناری (منو)</b></td><td>سمت راست صفحه</td>
+  <td>دسترسی به همه صفحات: داشبورد، ویزارد، دستگاه‌ها، بخش‌های پیکربندی، گزارش‌ها و تنظیمات</td></tr>
+<tr><td><b>انتخاب دستگاه</b></td><td>بالای نوار کناری</td>
+  <td>یک فهرست کشویی برای انتخاب اینکه روی کدام سوئیچ کار می‌کنید. اغلب صفحات به یک
+    «دستگاه انتخاب‌شده» نیاز دارند.</td></tr>
+<tr><td><b>نوار بالا</b></td><td>بالای صفحه</td>
+  <td>عنوان صفحه فعلی، نام کاربر وارد‌شده، و دکمه تغییر پوسته روشن/تیره</td></tr>
+</tbody>
+</table>
+<div class="box tip"><b class="tag">📱</b> در گوشی و تبلت، منو به‌صورت پیش‌فرض بسته است؛
+  با دکمه ☰ (همبرگری) در گوشه صفحه باز می‌شود.</div>
+
+<h2 class="sec" id="devices">۴. افزودن اولین دستگاه (سوئیچ)</h2>
+<p>پیش از هر کاری، باید سوئیچ خود را در برنامه «ثبت» کنید. از منو وارد <b>«دستگاه‌ها»</b>
+شوید و روی دکمه <b>«+ افزودن دستگاه»</b> بزنید. فرم زیر باز می‌شود:</p>
+
+<div class="field">
+  <div class="fname">نام نمایشی <span class="ftype">الزامی</span></div>
+  <div class="fdesc">یک نام دلخواه برای شناسایی این سوئیچ در برنامه. چیزی بنویسید که
+    محل یا نقش سوئیچ را مشخص کند.</div>
+  <div class="fexample">مثال: <b>سوئیچ طبقه سوم</b> یا <code>SW-CORE-01</code></div>
+</div>
+<div class="field">
+  <div class="fname">آدرس IP یا نام میزبان</div>
+  <div class="fdesc">آدرسی که برنامه از طریق آن با SSH به سوئیچ وصل می‌شود. اگر این
+    سوئیچ هنوز کابل‌کشی نشده یا به شبکه وصل نیست، این فیلد را <b>خالی</b> بگذارید —
+    برنامه در «حالت برون‌خط» کار می‌کند و بعداً می‌توانید آدرس را اضافه کنید.</div>
+  <div class="fexample">مثال: <code>10.99.0.2</code> یا <code>switch-floor3.corp.local</code></div>
+</div>
+<div class="field">
+  <div class="fname">پورت SSH</div>
+  <div class="fdesc">شماره پورتی که سرویس SSH سوئیچ روی آن گوش می‌دهد. تقریباً همیشه
+    همان مقدار پیش‌فرض درست است و نیازی به تغییر ندارد.</div>
+  <div class="fexample">مقدار پیش‌فرض: <code>22</code></div>
+</div>
+<div class="field">
+  <div class="fname">نام کاربری دستگاه</div>
+  <div class="fdesc">نام کاربری که برای ورود SSH به خود سوئیچ (نه ورود به این برنامه)
+    استفاده می‌شود. این باید از قبل روی سوئیچ تعریف شده باشد، یا بعداً از طریق همین
+    برنامه (بخش «پایه سیستم») ساخته شود.</div>
+  <div class="fexample">مثال: <code>netadmin</code></div>
+</div>
+<div class="field">
+  <div class="fname">نوع دستگاه</div>
+  <div class="fdesc">خانواده سیستم‌عامل سوئیچ. اگر مطمئن نیستید، <code>Cisco IOS</code>
+    را انتخاب کنید — اغلب سوئیچ‌های دسترسی رایج (سری ۲۹۶۰، ۳۶۵۰/۳۸۵۰، ۹۲۰۰) با این
+    گزینه یا <code>Cisco IOS-XE</code> کار می‌کنند.</div>
+</div>
+<div class="field">
+  <div class="fname">گذرواژه SSH</div>
+  <div class="fdesc">رمز عبور همان «نام کاربری دستگاه» بالا، برای اتصال SSH به سوئیچ.
+    این رمز با الگوریتم Fernet (AES-128 + HMAC) رمزنگاری‌شده در پایگاه‌داده محلی
+    ذخیره می‌شود و هرگز به‌صورت متن‌باز به مرورگر شما یا هیچ‌کس دیگری فرستاده نمی‌شود.</div>
+</div>
+<div class="field">
+  <div class="fname">رمز enable (در صورت نیاز)</div>
+  <div class="fdesc">اگر سوئیچ برای ورود به حالت «مدیر ممتاز» (Privileged EXEC) به یک
+    رمز جداگانه نیاز دارد، همین‌جا وارد کنید. اگر نام کاربری شما از ابتدا سطح دسترسی
+    ۱۵ دارد، این فیلد را می‌توانید خالی بگذارید.</div>
+</div>
+<div class="field">
+  <div class="fname">سایت / مکان</div>
+  <div class="fdesc">برای سازمان‌دهی دستگاه‌های زیاد؛ کاملاً اختیاری.</div>
+  <div class="fexample">مثال: <b>ساختمان مرکزی</b></div>
+</div>
+<div class="field">
+  <div class="fname">برچسب‌ها</div>
+  <div class="fdesc">کلیدواژه‌های دلخواه، با ویرگول جدا شده؛ برای جست‌وجوی سریع‌تر.</div>
+  <div class="fexample">مثال: <code>access,floor3</code></div>
+</div>
+<div class="field">
+  <div class="fname">یادداشت</div>
+  <div class="fdesc">هر توضیح آزاد دیگری که لازم است به خاطر بسپارید.</div>
+</div>
+
+<div class="box tip"><b class="tag">✅</b> پس از ذخیره، روی دکمه <b>«تست»</b> کنار نام
+  دستگاه بزنید. اگر پیام سبز «اتصال موفق» دیدید، یعنی آدرس، نام کاربری و رمز درست است
+  و آماده‌اید وارد ویزارد شوید.</div>
+
+<h2 class="sec" id="start-source">۵. از کجا شروع کنم؟ سه راه برای شروع پیکربندی</h2>
+<p>پس از انتخاب دستگاه و ورود به «ویزارد پیکربندی»، در همان مرحله اول باید انتخاب کنید
+پیکربندی از کجا شروع شود:</p>
+
+<h3 class="sub">۱) شروع از صفر</h3>
+<p>اگر سوئیچ کاملاً نو است یا می‌خواهید همه‌چیز را از ابتدا و با تنظیمات امن پیش‌فرض
+بسازید، این گزینه را انتخاب کنید. سامانه یک «نیت پیکربندی» با مقادیر امن و استاندارد
+(مثل همان مقادیری که در این آموزش می‌بینید) برایتان آماده می‌کند.</p>
+
+<h3 class="sub">۲) بازخوانی از دستگاه (زنده)</h3>
+<p>اگر سوئیچ از قبل پیکربندی دارد و آدرس/رمز آن را در برنامه ثبت کرده‌اید، با این
+گزینه سامانه از طریق SSH به سوئیچ وصل می‌شود، <span class="mono">show running-config</span>
+را می‌خواند، و آن را به فرم‌های قابل‌ویرایش همین برنامه تبدیل می‌کند. یعنی می‌توانید
+پیکربندی موجود را ببینید، ویرایش کنید و دوباره اعمال کنید.</p>
+
+<h3 class="sub">۳) بارگذاری فایل یا متن (حالت برون‌خط)</h3>
+<p>اگر به سوئیچ دسترسی شبکه ندارید اما یک فایل کانفیگ (معمولاً با پسوند <span class="mono">.txt</span>
+یا <span class="mono">.cfg</span>) از آن دارید، می‌توانید محتوای آن را کپی/پیست کنید یا
+فایل را بارگذاری کنید. سامانه همان تحلیل را روی متن انجام می‌دهد، بدون نیاز به اتصال
+زنده.</p>
+
+<div class="box warn"><b class="tag">⚠️</b> در هر سه حالت، پیکربندی ابتدا فقط در
+  <b>حافظه این برنامه</b> ذخیره می‌شود. هیچ تغییری روی سوئیچ واقعی اعمال نمی‌شود تا
+  شما در مرحله آخر ویزارد («بازبینی و اعمال») صریحاً روی دکمه اعمال بزنید و عبارت
+  تأیید را تایپ کنید.</div>
+
+<!-- ===================================================== بخش دوم ===================================================== -->
+<div class="part-title">
+  <div class="num">بخش دوم</div>
+  <h1>ویزارد پیکربندی گام‌به‌گام (۱۱ مرحله)</h1>
+  <div class="d">هر مرحله را به‌ترتیب طی کنید؛ در هر لحظه می‌توانید با دکمه «ذخیره این مرحله»
+    کار خود را نگه دارید و بعداً ادامه دهید.</div>
+</div>
+
+<div class="box info"><b class="tag">ℹ️</b> در پایین هر مرحله از ویزارد دو دکمه هست:
+  <b>«پیش‌نمایش دستورها»</b> (نشان می‌دهد این بخش چه دستورهای سیسکویی تولید می‌کند، بدون
+  اعمال) و <b>«ذخیره»</b> (مقادیر را در حافظه برنامه نگه می‌دارد). هیچ‌کدام چیزی را روی
+  خود سوئیچ تغییر نمی‌دهند.</div>
+
+<h2 class="sec" id="w1">مرحله ۱ — شروع و منبع</h2>
+<p>همان‌طور که در بخش قبل توضیح داده شد، اینجا بین «شروع از صفر»، «بازخوانی زنده از
+دستگاه» یا «بارگذاری فایل/متن» یکی را انتخاب می‌کنید.</p>
+
+<h2 class="sec" id="w2">مرحله ۲ — انتخاب بسته امنیتی</h2>
+<p>سه «بسته امنیتی» آماده وجود دارد. انتخاب یک بسته، مقادیر پیش‌فرض بخش‌های مربوطه
+(امنیت، AAA، اعتماد صفر) را یک‌جا تنظیم می‌کند؛ پس از آن هنوز می‌توانید هر مورد را
+جداگانه در مراحل بعدی تغییر دهید.</p>
+
+<table>
+<thead><tr><th>بسته</th><th>برای چه کسی مناسب است؟</th><th>شامل چه چیزهایی؟</th></tr></thead>
+<tbody>
+<tr><td><b>پایه (Baseline)</b></td>
+  <td>کمترین سخت‌سازی ضروری — برای شروع سریع یا شبکه‌های کوچک کم‌ریسک</td>
+  <td>SSH نسخه ۲، رمز enable رمزنگاری‌شده، بنر هشدار قانونی، غیرفعال‌سازی سرویس‌های
+    بلااستفاده، ارسال لاگ</td></tr>
+<tr><td><b>سخت‌شده (Hardened)</b> <span class="box tip" style="display:inline;padding:1px 8px">پیشنهاد ما</span></td>
+  <td>توصیه‌شده برای اغلب شبکه‌های سازمانی؛ اگر مطمئن نیستید کدام را انتخاب کنید،
+    همین را بزنید</td>
+  <td>همه موارد «پایه» + DHCP Snooping، بازرسی ARP، Port-Security، محدودسازی دسترسی
+    مدیریتی، SNMPv3 رمزنگاری‌شده، Control-Plane Policing</td></tr>
+<tr><td><b>اعتماد صفر (Zero-Trust)</b></td>
+  <td>شبکه‌های حساس (بیمارستان، مالی، دولتی) که نیاز به احراز هویت هر دستگاه پیش از
+    اتصال دارند</td>
+  <td>همه موارد «سخت‌شده» + 802.1X با MAB، سیاست دسترسی جداگانه برای هر پورت، قرنطینه
+    آنی دستگاه‌های مشکوک</td></tr>
+</tbody>
+</table>
+<div class="box tip"><b class="tag">💡</b> اگر مطمئن نیستید، <b>«سخت‌شده»</b> را انتخاب
+  کنید. بعداً هر زمان خواستید می‌توانید به «اعتماد صفر» ارتقا دهید.</div>
+
+<h2 class="sec" id="w3">مرحله ۳ — پایه سیستم</h2>
+<p>این مرحله هویت پایه سوئیچ، حساب‌های کاربری، ساعت و بنرهای قانونی را مشخص می‌کند.</p>
+
+<h3 class="sub">هویت دستگاه</h3>
+<div class="field"><div class="fname">نام میزبان (Hostname) <span class="ftype">الزامی</span></div>
+  <div class="fdesc">نامی که روی خط فرمان سوئیچ نمایش داده می‌شود. فقط حروف انگلیسی،
+    عدد و خط‌تیره مجاز است (بدون فاصله یا حروف فارسی).</div>
+  <div class="fexample">مثال: <code>SW-ACCESS-01</code></div></div>
+<div class="field"><div class="fname">نام دامنه</div>
+  <div class="fdesc">دامنه داخلی سازمان؛ برای تولید خودکار نام کامل (FQDN) و گواهی‌ها
+    استفاده می‌شود.</div>
+  <div class="fexample">مثال: <code>corp.local</code></div></div>
+<div class="field"><div class="fname">پلتفرم</div>
+  <div class="fdesc">مدل سخت‌افزاری سوئیچ؛ فقط برای نمایش و برخی سازگاری‌های جزئی
+    استفاده می‌شود. اگر مطمئن نیستید، «سایر IOS» را انتخاب کنید.</div></div>
+
+<h3 class="sub">حساب‌های دسترسی</h3>
+<div class="box warn"><b class="tag">🔐</b> الگوریتم <b>sha256</b> یا <b>scrypt</b> را
+  انتخاب کنید. الگوریتم <b>md5</b> منسوخ و قابل شکستن است و فقط برای سازگاری با
+  تجهیزات بسیار قدیمی نگه داشته شده.</div>
+<div class="field"><div class="fname">رمز enable</div>
+  <div class="fdesc">رمز ورود به حالت «مدیر ممتاز» سوئیچ. حداقل ۱۰ کاراکتر. اگر خالی
+    بگذارید و این دستگاه قبلاً رمز داشته باشد، رمز قبلی دست‌نخورده می‌ماند.</div>
+  <div class="fexample">مثال قوی: <code>C!sc0Enable#2024</code></div></div>
+<div class="field"><div class="fname">الگوریتم ذخیره رمز</div>
+  <div class="fdesc">نحوه هش‌شدن رمز روی خود سوئیچ. <b>sha256 (type 8)</b> برای اغلب
+    نیازها کافی و توصیه‌شده است؛ <b>scrypt (type 9)</b> قوی‌ترین و مناسب شبکه‌های
+    بسیار حساس.</div></div>
+<div class="field"><div class="fname">جدول «کاربران محلی» — افزودن کاربر</div>
+  <div class="fdesc">هر ردیف یک حساب کاربری روی خود سوئیچ می‌سازد (برای زمانی که سرور
+    احراز هویت مرکزی در دسترس نیست). با دکمه «افزودن کاربر» ردیف تازه اضافه کنید.</div>
+  <table><thead><tr><th>ستون</th><th>توضیح</th><th>مثال</th></tr></thead>
+  <tbody>
+  <tr><td>نام کاربری</td><td>نام ورود این حساب</td><td><code>netadmin</code></td></tr>
+  <tr><td>سطح</td><td>سطح دسترسی ۰ تا ۱۵ — عدد ۱۵ یعنی دسترسی کامل مدیر</td><td><code>15</code></td></tr>
+  <tr><td>الگوریتم</td><td>نحوه ذخیره رمز این کاربر (مثل بالا)</td><td><code>sha256</code></td></tr>
+  <tr><td>رمز</td><td>رمز ورود این کاربر؛ خالی = بدون تغییر</td><td><code>L0cal!Admin2024</code></td></tr>
+  </tbody></table></div>
+
+<h3 class="sub">سرویس‌ها و سخت‌سازی پایه</h3>
+<p>این گزینه‌ها همگی کلید روشن/خاموش هستند و توصیه می‌شود مقدار پیش‌فرض (روشن برای
+سخت‌سازی، خاموش برای سرویس‌های پرخطر مثل HTTP) دست‌نخورده بماند:</p>
+<ul class="plain">
+<li><b>رمزگذاری گذرواژه‌ها</b> — رمزهای ساده داخل فایل کانفیگ قابل‌خواندن نباشند.</li>
+<li><b>برچسب زمانی روی لاگ</b> — هر پیام لاگ زمان دقیق داشته باشد؛ برای عیب‌یابی ضروری.</li>
+<li><b>غیرفعال‌سازی جست‌وجوی DNS</b> — جلوگیری از معطلی چند‌ثانیه‌ای هنگام تایپ اشتباه
+  یک دستور در خط فرمان.</li>
+<li><b>سرور HTTP/HTTPS مدیریتی</b> — توصیه می‌شود <b>خاموش</b> بماند؛ فقط از SSH برای
+  مدیریت استفاده کنید.</li>
+<li><b>حداقل طول گذرواژه</b> — عدد؛ مثال: <code>10</code></li>
+</ul>
+
+<h3 class="sub">زمان و همگام‌سازی (NTP)</h3>
+<p>زمان دقیق برای بررسی لاگ‌ها، گواهی‌های امنیتی و همبستگی رویدادها حیاتی است.</p>
+<div class="field"><div class="fname">نام منطقه زمانی</div>
+  <div class="fdesc">یک برچسب دلخواه برای منطقه زمانی شما.</div>
+  <div class="fexample">مثال (ایران): <code>IRST</code></div></div>
+<div class="field"><div class="fname">اختلاف ساعت / دقیقه از UTC</div>
+  <div class="fdesc">برای ایران معمولاً ۳ ساعت و ۳۰ دقیقه جلوتر از زمان جهانی است.</div>
+  <div class="fexample">مثال: ساعت=<code>3</code>، دقیقه=<code>30</code></div></div>
+<div class="field"><div class="fname">کلید احراز هویت NTP</div>
+  <div class="fdesc">اگر «احراز هویت NTP» را روشن کرده‌اید، یک رمز مشترک بین سوئیچ و
+    سرور زمان لازم است تا کسی نتواند زمان جعلی به سوئیچ تحمیل کند.</div></div>
+<div class="field"><div class="fname">جدول «سرورهای زمان» — افزودن سرور NTP</div>
+  <table><thead><tr><th>ستون</th><th>توضیح</th><th>مثال</th></tr></thead>
+  <tbody>
+  <tr><td>آدرس سرور</td><td>آدرس IP سرور NTP سازمان</td><td><code>10.99.0.10</code></td></tr>
+  <tr><td>شناسه کلید</td><td>باید با «کلید احراز هویت» بالا هماهنگ باشد</td><td><code>1</code></td></tr>
+  <tr><td>ترجیحی</td><td>این سرور را به بقیه ترجیح بده</td><td>فعال/غیرفعال</td></tr>
+  </tbody></table>
+  <div class="fdefault">اگر سرور NTP داخلی ندارید، می‌توانید از سرورهای عمومی مثل
+    <code>time.ir</code> یا آدرس IP آن استفاده کنید؛ اما سرور داخلی سازمان بهتر است.</div></div>
+
+<h3 class="sub">بنرهای قانونی</h3>
+<p>بنر ورود، پیامی است که پیش از وارد‌کردن نام کاربری به هر کسی که به سوئیچ SSH می‌زند
+نشان داده می‌شود. وجود این بنر در بسیاری از چارچوب‌های امنیتی و حقوقی (مثل اثبات «اخطار
+قانونی قبل از دسترسی») الزامی است.</p>
+<div class="field"><div class="fname">بنر ورود (Login Banner)</div>
+  <div class="fexample">مثال پیش‌فرض آماده: <br>
+    <code>ورود غیرمجاز ممنوع است. تمامی فعالیت‌ها ثبت و پایش می‌شود.<br>
+    AUTHORIZED ACCESS ONLY - All activity is logged and monitored.</code></div></div>
+
+<h2 class="sec" id="w4">مرحله ۴ — دسترسی مدیریتی</h2>
+<p>این مرحله مشخص می‌کند چه کسی، از چه راهی و از چه آدرسی اجازه دارد وارد سوئیچ شود.</p>
+
+<h3 class="sub">SSH</h3>
+<div class="field"><div class="fname">طول کلید RSA</div>
+  <div class="fdesc">هرچه بزرگ‌تر، امن‌تر (و کمی کندتر در تولید اولیه). گزینه
+    <b>۴۰۹۶ بیت</b> توصیه‌شده و پیش‌فرض است؛ کلید کمتر از ۲۰۴۸ بیت اصلاً پذیرفته
+    نمی‌شود چون ضعیف محسوب می‌شود.</div></div>
+<div class="field"><div class="fname">نام جفت‌کلید</div>
+  <div class="fexample">مثال: <code>SSH-KEY</code> (نیازی به تغییر نیست)</div></div>
+<div class="field"><div class="fname">مهلت SSH / تعداد تلاش احراز هویت</div>
+  <div class="fdesc">مدت‌زمان مجاز برای برقراری اتصال و تعداد تلاش‌های ورود پیش از قطع
+    اتصال.</div>
+  <div class="fexample">مقدار پیش‌فرض: مهلت=<code>60</code> ثانیه، تلاش=<code>3</code></div></div>
+<div class="box danger"><b class="tag">⛔</b> گزینه <b>«اجازه Telnet»</b> را روشن نکنید
+  مگر دلیل فنی قطعی دارید؛ ترافیک Telnet (ازجمله رمز عبور) بدون رمزنگاری روی شبکه
+  منتقل می‌شود و هرکسی می‌تواند آن را بخواند.</div>
+
+<h3 class="sub">خطوط دسترسی و محدودسازی مبدأ</h3>
+<div class="field"><div class="fname">محدوده خطوط VTY</div>
+  <div class="fdesc">چند نشست SSH هم‌زمان مجاز است؛ معمولاً نیازی به تغییر ندارد.</div>
+  <div class="fexample">مقدار پیش‌فرض: <code>0 15</code> (یعنی ۱۶ نشست)</div></div>
+<div class="field"><div class="fname">شبکه‌های مجاز برای اتصال مدیریتی <span class="ftype">مهم</span></div>
+  <div class="fdesc">فهرست آدرس‌ها یا زیرشبکه‌هایی که اجازه دارند با SSH به سوئیچ وصل
+    شوند — مثلاً فقط رایانه‌های اتاق مدیریت شبکه. هر مقدار را تایپ و Enter بزنید تا
+    به فهرست اضافه شود.</div>
+  <div class="fexample">مثال: <code>10.99.0.0/24</code> (یک زیرشبکه کامل) یا
+    <code>192.168.50.10</code> (فقط یک رایانه مشخص)</div>
+  <div class="fdefault">⚠️ اگر این فهرست را خالی بگذارید، هر آدرسی در دنیا می‌تواند
+    تلاش کند SSH بزند (هرچند باز هم به رمز عبور نیاز دارد). برای امنیت بیشتر، حتماً
+    این فهرست را پر کنید.</div></div>
+
+<h3 class="sub">اینترفیس مدیریتی</h3>
+<div class="field"><div class="fname">VLAN مدیریتی</div>
+  <div class="fdesc">شماره VLAN اختصاصی که سوئیچ از طریق آن مدیریت می‌شود؛ بهتر است
+    از VLAN کاربران عادی جدا باشد.</div>
+  <div class="fexample">مثال: <code>99</code></div></div>
+<div class="field"><div class="fname">آدرس IP مدیریتی / ماسک شبکه / دروازه پیش‌فرض</div>
+  <div class="fdesc">آدرس ثابتی که برای مدیریت این سوئیچ استفاده می‌کنید.</div>
+  <div class="fexample">مثال: IP=<code>10.99.0.2</code>،
+    ماسک=<code>255.255.255.0</code>، دروازه=<code>10.99.0.1</code></div></div>
+
+<h2 class="sec" id="w5">مرحله ۵ — شبکه‌های مجازی (VLAN)</h2>
+<div class="box info"><b class="tag">ℹ️</b> <b>VLAN چیست؟</b> فرض کنید یک سوئیچ فیزیکی
+  دارید ولی می‌خواهید کامپیوترهای حسابداری از کامپیوترهای فروش کاملاً جدا باشند، انگار
+  هرکدام سوئیچ مجزای خودشان را دارند — بدون خرید سوئیچ اضافه. VLAN دقیقاً همین کار را
+  می‌کند: شبکه را به چند «شبکه مجازی» مستقل تقسیم می‌کند.</div>
+
+<h3 class="sub">تنظیمات عمومی</h3>
+<div class="field"><div class="fname">حالت VTP</div>
+  <div class="fdesc">نحوه هم‌گام‌سازی فهرست VLAN بین چند سوئیچ. اگر فقط یک سوئیچ دارید
+    یا هر سوئیچ را جداگانه مدیریت می‌کنید، <b>Transparent</b> امن‌ترین و پیش‌فرض
+    است.</div></div>
+<div class="field"><div class="fname">VLAN بومی ترانک‌ها</div>
+  <div class="fdesc">VLAN ویژه‌ای که روی پورت‌های «ترانک» بدون برچسب منتقل می‌شود.
+    به دلایل امنیتی باید عددی غیر از ۱ و بدون استفاده واقعی باشد.</div>
+  <div class="fexample">مثال: <code>1000</code></div></div>
+<div class="field"><div class="fname">VLAN سیاه‌چاله</div>
+  <div class="fdesc">یک VLAN «بن‌بست» بدون هیچ دسترسی، که پورت‌های بلااستفاده به آن
+    منتقل می‌شوند تا کسی نتواند با وصل‌کردن کابل به یک پریز خالی وارد شبکه شود.</div>
+  <div class="fexample">مثال: <code>999</code></div></div>
+<div class="field"><div class="fname">خاموش‌سازی VLAN 1</div>
+  <div class="fdesc">VLAN شماره ۱ پیش‌فرض کارخانه است و هدف محبوب حملات شناخته‌شده؛
+    توصیه می‌شود هیچ پورت واقعی روی آن نباشد و خاموش بماند.</div></div>
+
+<h3 class="sub">فهرست VLANها — افزودن VLAN</h3>
+<p>با دکمه <b>«افزودن VLAN»</b> یک ردیف تازه اضافه می‌شود، یا از دکمه <b>«الگوی آماده»</b>
+برای افزودن چند VLAN متداول (داده/صوت/مدیریت/مهمان) به‌یک‌باره استفاده کنید.</p>
+<table><thead><tr><th>ستون</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>شناسه</td><td>شماره VLAN، بین ۱ تا ۴۰۹۴ (بازه ۱۰۰۲ تا ۱۰۰۵ رزرو سیسکو است)</td>
+  <td><code>10</code></td></tr>
+<tr><td>نام</td><td>نام قابل‌فهم برای این VLAN</td><td><code>USERS</code></td></tr>
+<tr><td>کاربرد</td><td>نوع ترافیکی که در این VLAN جریان دارد — فقط برای دسته‌بندی و
+  رنگ‌بندی در نمای پورت‌ها</td><td>داده / صوت / مدیریت / مهمان / IoT / قرنطینه</td></tr>
+</tbody></table>
+
+<h3 class="sub">اینترفیس‌های مجازی (SVI) — در صورت نیاز به مسیریابی بین VLANها</h3>
+<p>اگر می‌خواهید کامپیوترهای VLAN ۱۰ بتوانند مستقیماً با VLAN ۲۰ صحبت کنند (یعنی سوئیچ
+شما لایه ۳ هم هست)، باید برای آن VLAN یک SVI (رابط مجازی با آدرس IP) بسازید.</p>
+<table><thead><tr><th>ستون</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>فعال</td><td>آیا این VLAN رابط IP دارد؟</td><td>بله</td></tr>
+<tr><td>آدرس IP</td><td>آدرس دروازه این VLAN — همان دروازه‌ای که کاربران در تنظیمات
+  شبکه خود می‌بینند</td><td><code>10.10.10.1</code></td></tr>
+<tr><td>ماسک</td><td>ماسک زیرشبکه این VLAN</td><td><code>255.255.255.0</code></td></tr>
+</tbody></table>
+<div class="box warn"><b class="tag">⚠️</b> برای اینکه این رابط‌ها واقعاً بین هم مسیریابی
+  کنند، باید در بخش «مسیریابی» گزینه <b>«فعال‌سازی ip routing»</b> را هم روشن کنید؛ در
+  غیر این صورت هر VLAN مجزا باقی می‌ماند.</div>
+
+<h2 class="sec" id="w6">مرحله ۶ — پورت‌ها و اینترفیس‌ها</h2>
+<p>اینجا مشخص می‌کنید هر پورت فیزیکی سوئیچ به چه چیزی وصل است و چه سیاستی روی آن
+اعمال شود. اگر فهرست پورت‌ها خالی است، روی <b>«ساخت خودکار پورت‌ها»</b> بزنید تا بر
+اساس تعداد پورت واقعی سوئیچ، فهرست کامل ساخته شود.</p>
+
+<h3 class="sub">نقش فنی هر پورت (ستون «نقش فنی»)</h3>
+<table><thead><tr><th>نقش</th><th>یعنی چه؟</th><th>چه زمانی استفاده شود؟</th></tr></thead>
+<tbody>
+<tr><td><b>کاربر</b></td><td>پورت دسترسی معمولی</td><td>کامپیوتر یک کارمند</td></tr>
+<tr><td><b>کاربر+تلفن</b></td><td>پورت با VLAN جداگانه برای صدا</td>
+  <td>جایی که یک تلفن IP و پشت آن یک کامپیوتر وصل است</td></tr>
+<tr><td><b>سرور</b></td><td>بدون محدودیت سخت‌گیرانه Port-Security</td><td>پورت سرور</td></tr>
+<tr><td><b>چاپگر/IoT</b></td><td>دستگاه ثابت با یک MAC مشخص</td><td>چاپگر، دوربین، سنسور</td></tr>
+<tr><td><b>اکسس‌پوینت</b></td><td>مثل یک ترانک محدود رفتار می‌کند</td>
+  <td>پورتی که یک اکسس‌پوینت Wi-Fi به آن وصل است (چون پشت آن چند کاربر بی‌سیم است)</td></tr>
+<tr><td><b>سوئیچ/هاب مجاز</b></td><td>عمداً چند دستگاه پشت آن هست</td>
+  <td>جایی که به‌عمد یک سوئیچ کوچک یا هاب برای اشتراک یک پریز وصل کرده‌اید</td></tr>
+<tr><td><b>ترانک</b></td><td>اتصال به سوئیچ یا روتر دیگر، حامل چند VLAN</td>
+  <td>لینک بین دو سوئیچ</td></tr>
+<tr><td><b>آپلینک</b></td><td>مثل ترانک، اما مورد اعتماد DHCP/ARP</td>
+  <td>اتصال به سوئیچ مرکزی یا روتر اصلی</td></tr>
+<tr><td><b>لایه ۳</b></td><td>پورت با آدرس IP مستقل (Routed)</td>
+  <td>اتصال نقطه‌به‌نقطه بین دو دستگاه لایه ۳</td></tr>
+<tr><td><b>بلااستفاده</b></td><td>پورت خاموش و منتقل به VLAN سیاه‌چاله</td>
+  <td>هر پریزی که فعلاً چیزی به آن وصل نیست</td></tr>
+</tbody></table>
+<div class="box tip"><b class="tag">💡</b> قانون طلایی: هر پورتی که فعلاً استفاده
+  نمی‌شود را روی «بلااستفاده» بگذارید. این کار از ورود غیرمجاز به شبکه از طریق یک پریز
+  خالی جلوگیری می‌کند.</div>
+
+<h3 class="sub">ستون‌های جدول پورت‌ها</h3>
+<table><thead><tr><th>ستون</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>توضیح</td><td>یادداشت آزاد برای این پورت</td><td><b>کامپیوتر میز ۱۲ - حسابداری</b></td></tr>
+<tr><td>نقش دستگاه</td><td>نوع دستگاه پشت پورت (برای رنگ‌بندی و گزارش؛ جدا از «نقش فنی»)
+  — مثل POS، رادیولوژی، دوربین. از منوی «تنظیمات → نقش دستگاه‌های متصل» قابل ویرایش است</td>
+  <td>ایستگاه کاری / تلفن IP / دستگاه POS / ...</td></tr>
+<tr><td>VLAN داده</td><td>شماره VLAN اصلی این پورت</td><td><code>10</code></td></tr>
+<tr><td>VLAN صوت</td><td>فقط برای نقش «کاربر+تلفن»</td><td><code>20</code></td></tr>
+<tr><td>Port-Sec</td><td>فعال‌سازی Port-Security (محدود‌کردن تعداد دستگاه مجاز)</td>
+  <td>فعال (توصیه‌شده)</td></tr>
+<tr><td>حداکثر MAC</td><td>چند دستگاه متفاوت اجازه دارند هم‌زمان از این پورت وارد شبکه
+  شوند. اگر بیشتر از این عدد دیده شود، هم هشدار داده می‌شود و هم خود سوئیچ واکنش
+  نشان می‌دهد.</td><td>پورت کاربر عادی: <code>1</code> تا <code>3</code>؛
+  پورت سوئیچ مجاز: عددی بزرگ‌تر مثل <code>24</code></td></tr>
+<tr><td>BPDU</td><td>محافظ در برابر حلقه شبکه؛ برای پورت کاربر همیشه روشن بماند</td>
+  <td>فعال</td></tr>
+<tr><td>بدون DHCP</td><td>مسدودسازی ترافیک DHCP روی این پورت — برای دستگاه‌هایی که
+  آدرس IP ثابت دارند</td><td>سرور، دوربین، POS</td></tr>
+<tr><td>فعال</td><td>آیا این پورت روشن باشد؟</td><td>بله/خیر</td></tr>
+</tbody></table>
+
+<h3 class="sub">پیش‌فرض‌های پورت دسترسی و ترانک</h3>
+<p>این مقادیر برای <b>همه</b> پورت‌های دسترسی یا ترانک به‌صورت یکسان اعمال می‌شوند
+(مگر اینکه برای یک پورت خاص مقدار متفاوتی تنظیم کرده باشید):</p>
+<ul class="plain">
+<li><b>PortFast</b> — پورت کاربر بلافاصله بعد از وصل‌شدن کابل فعال شود، بدون معطلی
+  چنددقیقه‌ای STP.</li>
+<li><b>Port-Security / سیاست تخلف</b> — وقتی تعداد MAC از حد مجاز گذشت چه اتفاقی
+  بیفتد: <code>Restrict</code> (ثبت و مسدودسازی بدون خاموش‌کردن پورت — پیشنهاد ما) یا
+  <code>Shutdown</code> (خاموش‌کردن کامل پورت).</li>
+<li><b>Storm Control</b> — جلوگیری از سیل بسته‌های Broadcast/Multicast که می‌تواند
+  کل شبکه را کند کند.</li>
+<li><b>غیرفعال‌سازی DTP</b> — از تغییر خودکار و ناخواسته نوع پورت توسط یک دستگاه
+  مهاجم جلوگیری می‌کند.</li>
+</ul>
+
+<h2 class="sec" id="w7">مرحله ۷ — DHCP و ARP</h2>
+<div class="box info"><b class="tag">ℹ️</b> <b>DHCP Snooping به زبان ساده:</b> فرض کنید
+  یک نفر یک روتر خانگی را به شبکه شرکت وصل کند که خودش هم سرور DHCP دارد. اگر این
+  اتفاق بیفتد، کامپیوترهای شما ممکن است آدرس اشتباه و دروازه جعلی از آن روتر بگیرند
+  و تمام ترافیکشان از آن عبور کند (حمله Man-in-the-Middle). DHCP Snooping فقط به یک
+  پورت مشخص (پورت سرور DHCP واقعی) اجازه پاسخ‌دادن به درخواست‌های DHCP می‌دهد و بقیه
+  را مسدود می‌کند.</div>
+
+<h3 class="sub">حفاظت DHCP Snooping</h3>
+<div class="field"><div class="fname">فعال‌سازی DHCP Snooping</div>
+  <div class="fdesc">پایه سه حفاظت دیگر (بازرسی ARP، IP Source Guard، محدودیت نرخ)؛
+    توصیه اکید به روشن‌ماندن.</div></div>
+<div class="field"><div class="fname">بررسی تطابق MAC</div>
+  <div class="fdesc">بررسی می‌کند آدرس MAC داخل بسته DHCP با MAC واقعی فرستنده یکی
+    باشد.</div></div>
+<div class="field"><div class="fname">مسیر پایگاه‌داده Snooping</div>
+  <div class="fdesc">محلی روی حافظه فلش سوئیچ که اطلاعات (کدام IP به کدام MAC تخصیص
+    یافته) ذخیره می‌شود تا بعد از ریست سوئیچ از دست نرود.</div>
+  <div class="fexample">مقدار پیش‌فرض: <code>flash:/dhcp-snooping.db</code></div></div>
+<div class="field"><div class="fname">VLANهای تحت حفاظت</div>
+  <div class="fdesc">کدام VLANها زیر نظر DHCP Snooping باشند. خالی‌گذاشتن یعنی همه
+    VLANها.</div>
+  <div class="fexample">مثال: <code>10</code> سپس Enter</div></div>
+
+<h3 class="sub">بازرسی پویای ARP و IP Source Guard</h3>
+<ul class="plain">
+<li><b>Dynamic ARP Inspection</b> — از «ARP Spoofing» جلوگیری می‌کند (وقتی یک دستگاه
+  مخرب وانمود می‌کند او دروازه شبکه است).</li>
+<li><b>IP Source Guard</b> — از جعل آدرس IP مبدأ جلوگیری می‌کند؛ هر پورت فقط اجازه
+  دارد با IP‌ای که واقعاً از DHCP گرفته ترافیک بفرستد.</li>
+</ul>
+
+<h3 class="sub">سرور DHCP داخلی (اختیاری)</h3>
+<p>اگر می‌خواهید خود سوئیچ آدرس IP توزیع کند (به‌جای یک سرور DHCP مرکزی)، این بخش را
+فعال و حداقل یک Pool تعریف کنید.</p>
+<table><thead><tr><th>فیلد</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>نام</td><td>نام دلخواه این محدوده آدرس</td><td><code>POOL-USERS</code></td></tr>
+<tr><td>شبکه / ماسک</td><td>زیرشبکه‌ای که آدرس از آن توزیع می‌شود</td>
+  <td><code>10.10.10.0</code> / <code>255.255.255.0</code></td></tr>
+<tr><td>دروازه</td><td>آدرس دروازه که به کاربران اعلام می‌شود</td><td><code>10.10.10.1</code></td></tr>
+<tr><td>سرورهای DNS</td><td>یک یا چند آدرس DNS</td><td><code>8.8.8.8</code> و <code>1.1.1.1</code></td></tr>
+<tr><td>روز/ساعت</td><td>مدت اعتبار آدرس اختصاصی پیش از تمدید خودکار</td>
+  <td><code>0</code> روز، <code>8</code> ساعت</td></tr>
+</tbody></table>
+<div class="field"><div class="fname">آدرس‌های مستثنی</div>
+  <div class="fdesc">بازه‌ای از آدرس‌ها که هرگز به‌صورت خودکار تخصیص داده نمی‌شوند —
+    معمولاً برای دستگاه‌هایی با IP ثابت.</div>
+  <div class="fexample">مثال: از <code>10.10.10.1</code> تا <code>10.10.10.20</code></div></div>
+
+<h3 class="sub">پورت‌های مستثنی از DHCP</h3>
+<p>با انتخاب یک پورت از این فهرست، درخواست و پاسخ DHCP روی آن مسدود می‌شود. مناسب
+دستگاه‌هایی با آدرس ثابت (سرور، دوربین، POS، تجهیزات پزشکی). با دکمه <b>«انتخاب بر
+اساس نقش دستگاه»</b> می‌توانید همه پورت‌های یک نقش خاص (مثلاً همه دوربین‌ها) را
+یک‌جا مستثنی کنید.</p>
+
+<h2 class="sec" id="w8">مرحله ۸ — امنیت لایه ۲</h2>
+<p>این مرحله در واقع همان بخش <b>«سخت‌سازی امنیتی»</b> است (جزئیات کامل آن در زیر، در
+بخش «سخت‌سازی امنیتی» از منوی اصلی هم در دسترس است).</p>
+
+<h3 class="sub">حفاظت‌های لایه ۲ و Control-Plane</h3>
+<table><thead><tr><th>گزینه</th><th>چه کاری می‌کند</th></tr></thead>
+<tbody>
+<tr><td><b>Port-Security</b></td><td>محدودکردن تعداد دستگاه مجاز روی هر پورت (توضیح
+  کامل در مرحله ۶)</td></tr>
+<tr><td><b>Storm Control</b></td><td>جلوگیری از سیل ترافیک پخشی</td></tr>
+<tr><td><b>BPDU Guard</b></td><td>اگر یک کاربر به‌اشتباه یا عمداً یک سوئیچ دیگر به
+  پورت کاربری وصل کند، آن پورت فوراً خاموش می‌شود تا حلقه شبکه ایجاد نشود</td></tr>
+<tr><td><b>Root Guard روی پورت دسترسی</b></td><td>جلوگیری از اینکه یک سوئیچ متفرقه
+  خودش را «ریشه» درخت پوشا معرفی کند</td></tr>
+<tr><td><b>Control-Plane Policing</b></td><td>محافظت از پردازنده خود سوئیچ در برابر
+  سیل ترافیک مدیریتی جعلی</td></tr>
+<tr><td><b>سخت‌سازی IPv6 (RA Guard)</b></td><td>جلوگیری از اعلان مسیر IPv6 جعلی</td></tr>
+<tr><td><b>خاموش‌سازی پورت‌های بلااستفاده</b></td><td>هر پورتی که نقش آن «بلااستفاده»
+  باشد را به VLAN سیاه‌چاله منتقل و خاموش می‌کند</td></tr>
+</tbody></table>
+
+<h3 class="sub">محافظت در برابر حدس گذرواژه</h3>
+<div class="field"><div class="fname">تعداد تلاش ناموفق / در بازه (ثانیه) / مدت مسدودسازی</div>
+  <div class="fdesc">اگر کسی چندبار رمز اشتباه وارد کند، سوئیچ برای مدتی ورود را
+    کاملاً مسدود می‌کند (حتی برای رمز درست) — جلوگیری از حمله حدس خودکار رمز.</div>
+  <div class="fexample">مثال پیش‌فرض: ۳ تلاش در ۶۰ ثانیه → مسدودسازی ۳۰۰ ثانیه (۵ دقیقه)</div></div>
+
+<h3 class="sub">SNMP</h3>
+<div class="box warn"><b class="tag">⚠️</b> اگر به SNMP نیاز ندارید (مثلاً هیچ نرم‌افزار
+  مانیتورینگی مثل Zabbix/PRTG استفاده نمی‌کنید)، آن را خاموش بگذارید؛ کمتر یعنی
+  امن‌تر.</div>
+<table><thead><tr><th>فیلد</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>نسخه</td><td>همیشه نسخه ۳ را انتخاب کنید؛ نسخه ۲c رمزنگاری ندارد</td><td>v3</td></tr>
+<tr><td>نام کاربر SNMPv3</td><td>نام کاربری سرویس مانیتورینگ</td><td><code>snmpmon</code></td></tr>
+<tr><td>کلید احراز هویت / کلید رمزنگاری</td><td>دو رمز مجزا که نرم‌افزار مانیتورینگ
+  هم باید همان‌ها را داشته باشد</td><td>حداقل ۸ کاراکتر</td></tr>
+<tr><td>مکان دستگاه / تماس</td><td>اطلاعات نمایشی برای ابزار مانیتورینگ</td>
+  <td><code>Datacenter-A Rack 12</code> / <code>noc@corp.local</code></td></tr>
+</tbody></table>
+
+<h2 class="sec" id="w9">مرحله ۹ — اعتماد صفر (Zero-Trust)</h2>
+<div class="box info"><b class="tag">ℹ️</b> <b>Zero-Trust به زبان ساده:</b> در شبکه
+  سنتی، وقتی یک دستگاه وارد شبکه داخلی می‌شد، معمولاً به همه‌چیز دسترسی داشت («داخل
+  شبکه یعنی قابل‌اعتماد»). در مدل Zero-Trust، هیچ دستگاهی پیش‌فرض قابل‌اعتماد نیست؛
+  هرکدام باید احراز هویت شود و فقط به همان چیزی که واقعاً نیاز دارد دسترسی بگیرد —
+  حتی اگر از داخل شبکه وصل شده باشد.</div>
+
+<h3 class="sub">تنظیمات پایه</h3>
+<div class="field"><div class="fname">شبکه‌های داخلی سازمان</div>
+  <div class="fdesc">فهرست همه زیرشبکه‌های داخلی شرکت. در سیاست «فقط اینترنت»، این
+    شبکه‌ها مسدود و فقط اینترنت باز می‌ماند.</div>
+  <div class="fexample">مثال پیش‌فرض: <code>10.0.0.0/8</code>،
+    <code>172.16.0.0/12</code>، <code>192.168.0.0/16</code></div></div>
+<div class="field"><div class="fname">سرورهای DNS مجاز</div>
+  <div class="fdesc">حتی در سیاست محدود، دستگاه باید بتواند نام دامنه را به IP تبدیل
+    کند؛ آدرس سرور DNS مجاز را اینجا وارد کنید.</div>
+  <div class="fexample">مثال: <code>10.99.0.10</code></div></div>
+
+<h3 class="sub">سیاست‌های آماده — برای هر پورت یکی انتخاب کنید</h3>
+<table><thead><tr><th>سیاست</th><th>یعنی چه</th><th>مثال کاربرد</th></tr></thead>
+<tbody>
+<tr><td><b>دسترسی کامل</b></td><td>بدون محدودیت</td><td>رایانه بخش IT</td></tr>
+<tr><td><b>فقط اینترنت</b></td><td>فقط به اینترنت و DNS دسترسی دارد، نه به شبکه داخلی</td>
+  <td>شبکه مهمان</td></tr>
+<tr><td><b>فقط شبکه داخلی</b></td><td>برعکس بالا — فقط به سرورهای داخلی، نه اینترنت</td>
+  <td>دستگاه بدون نیاز به اینترنت</td></tr>
+<tr><td><b>محدود به مقصد</b></td><td>فقط به یک یا چند مقصد دقیق مشخص‌شده دسترسی دارد</td>
+  <td>دستگاه POS که فقط باید به سرور پرداخت وصل شود</td></tr>
+<tr><td><b>قرنطینه</b></td><td>فقط به سرورهای «اصلاح» (مثل سرور آپدیت آنتی‌ویروس)
+  دسترسی دارد</td><td>دستگاهی که مشکوک به آلودگی است</td></tr>
+<tr><td><b>ایزوله (Protected)</b></td><td>حتی نمی‌تواند با پورت‌های دیگر هم‌سیاست خودش
+  صحبت کند</td><td>دستگاه‌های مهمان که نباید با هم در ارتباط باشند</td></tr>
+</tbody></table>
+
+<h3 class="sub">تخصیص سیاست به پورت‌ها — افزودن تخصیص</h3>
+<table><thead><tr><th>ستون</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>پورت</td><td>کدام پورت فیزیکی</td><td><code>GigabitEthernet1/0/5</code></td></tr>
+<tr><td>سیاست</td><td>یکی از ۶ سیاست بالا</td><td>محدود به مقصد</td></tr>
+<tr><td>نام ACL سفارشی</td><td>فقط برای سیاست «محدود به مقصد» لازم است</td>
+  <td><code>ACL-ZT-CAMERA</code></td></tr>
+</tbody></table>
+
+<h3 class="sub">سیاست‌های سفارشی</h3>
+<p>اگر هیچ‌کدام از ۶ سیاست آماده دقیقاً مناسب نبود، با دکمه <b>«+ افزودن سیاست
+سفارشی»</b> سیاست خودتان را با قواعد دلخواه (مجاز/مسدود برای هر پروتکل و مقصد)
+بسازید.</p>
+
+<h2 class="sec" id="w10">مرحله ۱۰ — لاگ و پایش</h2>
+<h3 class="sub">Syslog</h3>
+<div class="field"><div class="fname">سطح‌های لاگ (بافر، کنسول، مانیتور، ارسال به سرور)</div>
+  <div class="fdesc">هر سطح، آستانه اهمیت پیامی را مشخص می‌کند که ثبت شود — از
+    <code>۰ Emergencies</code> (فقط فاجعه‌بار) تا <code>۷ Debugging</code> (همه‌چیز).
+    هرچه عدد بزرگ‌تر، پیام‌های بیشتری ثبت می‌شود.</div>
+  <div class="fexample">مقدار معمول برای ارسال به سرور مرکزی: <code>۶ – Informational</code></div></div>
+<div class="field"><div class="fname">جدول «سرورهای Syslog» — افزودن سرور</div>
+  <div class="fdesc">آدرس سروری که همه رویدادهای سوئیچ (تغییر پیکربندی، ورود/خروج،
+    خطاها) را برایش می‌فرستد. بدون این، لاگ‌ها فقط در حافظه محدود خود سوئیچ می‌مانند
+    و با ریبوت از دست می‌روند.</div>
+  <table><thead><tr><th>ستون</th><th>مثال</th></tr></thead><tbody>
+  <tr><td>آدرس سرور</td><td><code>10.99.0.50</code></td></tr>
+  <tr><td>پروتکل</td><td><code>udp</code> (معمول‌ترین)</td></tr>
+  <tr><td>پورت</td><td><code>514</code> (پورت استاندارد Syslog)</td></tr>
+  </tbody></table></div>
+
+<h3 class="sub">بایگانی تغییرات پیکربندی (Archive)</h3>
+<p>هر بار پیکربندی سوئیچ تغییر کند، یک نسخه کامل در حافظه فلش ذخیره می‌شود — مثل
+«تاریخچه نسخه‌ها» برای خود سوئیچ، مستقل از این برنامه.</p>
+<div class="field"><div class="fname">پنهان‌سازی کلیدها در لاگ</div>
+  <div class="fdesc">رمزهای حساس (مثل کلید RADIUS) در لاگ آرشیو نمایش داده نشوند؛
+    توصیه اکید به روشن‌ماندن.</div></div>
+
+<h3 class="sub">NetFlow و SPAN</h3>
+<ul class="plain">
+<li><b>NetFlow</b> — آمار جریان ترافیک (چه کسی، به کجا، چقدر داده) را برای یک سرور
+  تحلیل‌گر می‌فرستد.</li>
+<li><b>SPAN</b> — ترافیک یک یا چند پورت مبدأ را کپی کرده و به یک پورت مقصد (مثلاً
+  جایی که یک آنالایزر یا IDS وصل است) می‌فرستد، بدون دخالت در ترافیک اصلی.</li>
+</ul>
+
+<h2 class="sec" id="w11">مرحله ۱۱ — بازبینی و اعمال روی دستگاه</h2>
+<p>این آخرین و مهم‌ترین مرحله است. اینجا می‌توانید:</p>
+<div class="steps">
+<div class="step"><h4>پیش‌نمایش کامل پیکربندی</h4>
+  <p>تمام دستورهای سیسکویی که قرار است ارسال شوند را، دسته‌بندی‌شده بر اساس بخش،
+  مرور کنید. اگر چیزی عجیب به نظر رسید، به همان مرحله ویزارد برگردید و اصلاح کنید.</p></div>
+<div class="step"><h4>اسکن امنیتی</h4>
+  <p>پیش از اعمال، یک اسکن خودکار امتیاز امنیتی را نشان می‌دهد. اگر امتیاز پایین
+  بود، یافته‌ها را بخوانید — معمولاً مربوط به رمز تعیین‌نشده یا تنظیم ناقص است.</p></div>
+<div class="step"><h4>شبیه‌سازی اعمال (Dry-Run)</h4>
+  <p>فقط نشان می‌دهد <b>اگر</b> اعمال کنید چه دستورهایی ارسال می‌شود، بدون آنکه
+  واقعاً چیزی روی سوئیچ تغییر کند. همیشه پیش از اعمال واقعی یک‌بار این را امتحان
+  کنید.</p></div>
+<div class="step"><h4>اعمال روی دستگاه</h4>
+  <p>تنها دکمه‌ای که واقعاً پیکربندی را روی سوئیچ زنده تغییر می‌دهد. برای جلوگیری
+  از اشتباه، از شما خواسته می‌شود عبارت تأیید را تایپ کنید.</p>
+  <div class="field"><div class="fname">مدت «شبکه ایمن بازگشت» (دقیقه)</div>
+    <div class="fdesc">یک قابلیت محافظتی عالی: پیش از اعمال، یک دستور «ریست زمان‌دار»
+      روی سوئیچ تنظیم می‌شود. اگر پس از اعمال، اتصال شما قطع شد (مثلاً به‌خاطر یک
+      اشتباه در تنظیم ACL مدیریتی)، سوئیچ خودش بعد از این مدت به پیکربندی قبلی
+      برمی‌گردد و قفل نمی‌مانید. اگر همه‌چیز درست بود، این ریست خودکار لغو می‌شود.</div>
+    <div class="fexample">مثال: <code>5</code> دقیقه</div></div>
+</div>
+</div>
+<div class="box danger"><b class="tag">🚨</b> همیشه گزینه «شبکه ایمن بازگشت» را روشن
+  نگه دارید، مخصوصاً وقتی تنظیمات دسترسی مدیریتی (SSH، ACL، VLAN مدیریتی) را تغییر
+  می‌دهید. این تنها راه نجات شما اگر اشتباهی خودتان را از سوئیچ قفل کنید.</div>
+
+<!-- ===================================================== بخش سوم ===================================================== -->
+<div class="part-title">
+  <div class="num">بخش سوم</div>
+  <h1>بخش‌های تکمیلی پیکربندی</h1>
+  <div class="d">این بخش‌ها در ویزارد اصلی نیستند اما از منوی کناری، گروه «پیکربندی»،
+    همیشه در دسترس‌اند</div>
+</div>
+
+<h2 class="sec" id="portchannel">پورت‌چنل (EtherChannel)</h2>
+<div class="box info"><b class="tag">ℹ️</b> <b>پورت‌چنل به زبان ساده:</b> اگر دو سوئیچ
+  را فقط با یک کابل به هم وصل کنید، پهنای باند محدود به همان یک کابل است و اگر آن
+  کابل قطع شود، ارتباط کاملاً قطع می‌شود. پورت‌چنل چند کابل فیزیکی را «می‌چسباند» و
+  آن‌ها را به‌صورت یک لینک منطقی واحد با پهنای باند جمع‌شده نشان می‌دهد؛ اگر یکی از
+  کابل‌ها قطع شود، بقیه کار را ادامه می‌دهند.</div>
+<table><thead><tr><th>فیلد</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>شماره</td><td>شناسه گروه پورت‌چنل</td><td><code>1</code></td></tr>
+<tr><td>توضیح</td><td>یادداشت این گروه</td><td><code>UPLINK-TO-CORE</code></td></tr>
+<tr><td>حالت</td><td>ترانک (چند VLAN) یا دسترسی (یک VLAN)</td><td>ترانک</td></tr>
+<tr><td>پروتکل</td><td><b>LACP</b> استاندارد و توصیه‌شده است (هر دو طرف باید همین را
+  پشتیبانی کنند)</td><td>LACP</td></tr>
+<tr><td>پورت‌های عضو</td><td>کدام پورت‌های فیزیکی داخل این گروه قرار بگیرند — معمولاً
+  ۲ تا ۸ پورت با مشخصات یکسان</td><td><code>Gi1/0/23</code> و <code>Gi1/0/24</code></td></tr>
+<tr><td>VLANهای مجاز</td><td>اگر حالت ترانک است، کدام VLANها از این لینک عبور کنند</td>
+  <td><code>10,20,99</code></td></tr>
+</tbody></table>
+
+<h2 class="sec" id="routing">مسیریابی لایه ۳ و ACL سفارشی</h2>
+<div class="field"><div class="fname">فعال‌سازی ip routing</div>
+  <div class="fdesc">این کلید اصلی است — بدون روشن‌بودن آن، سوئیچ فقط لایه ۲ کار
+    می‌کند و حتی اگر چند SVI با آدرس IP ساخته باشید، بین آن‌ها مسیریابی انجام
+    نمی‌شود.</div></div>
+
+<h3 class="sub">مسیرهای ایستا (Static Route)</h3>
+<table><thead><tr><th>فیلد</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>شبکه مقصد / ماسک</td><td>کدام مقصد؛ برای «مسیر پیش‌فرض» (یعنی هر مقصد دیگری)
+  از <code>0.0.0.0 / 0.0.0.0</code> استفاده کنید</td><td><code>0.0.0.0</code> / <code>0.0.0.0</code></td></tr>
+<tr><td>گام بعدی</td><td>آدرس روتر یا سوئیچ بعدی که بسته باید به آن فرستاده شود</td>
+  <td><code>10.99.0.1</code></td></tr>
+<tr><td>فاصله اداری</td><td>اگر چند مسیر به یک مقصد دارید، عدد کوچک‌تر اولویت
+  بالاتری دارد؛ در حالت عادی <code>1</code> کافی است</td><td><code>1</code></td></tr>
+</tbody></table>
+
+<h3 class="sub">OSPF (پروتکل مسیریابی پویا — اختیاری و پیشرفته)</h3>
+<p>اگر شبکه شما چند سوئیچ/روتر لایه ۳ دارد که باید خودکار مسیرها را با هم رد و بدل
+کنند، از OSPF استفاده می‌شود. برای شبکه‌های ساده با یک یا دو سوئیچ، معمولاً «مسیرهای
+ایستا» کافی است و نیازی به OSPF نیست.</p>
+<div class="field"><div class="fname">Router-ID</div>
+  <div class="fdesc">یک شناسه یکتا برای این سوئیچ در میان بقیه روترهای OSPF؛ معمولاً
+    همان آدرس IP مدیریتی گذاشته می‌شود.</div>
+  <div class="fexample">مثال: <code>10.99.0.2</code></div></div>
+<div class="field"><div class="fname">احراز هویت MD5</div>
+  <div class="fdesc">جلوگیری از اینکه یک دستگاه مهاجم خودش را یک روتر OSPF معتبر
+    جا بزند.</div></div>
+
+<h3 class="sub">لیست‌های دسترسی سفارشی (ACL)</h3>
+<p>اگر به یک قاعده فیلترینگ بسیار خاص نیاز دارید که در بخش‌های دیگر (اعتماد صفر،
+دسترسی خارجی) پیش‌بینی نشده، می‌توانید اینجا یک ACL کاملاً دستی با نحو اصلی سیسکو
+بسازید.</p>
+<div class="field"><div class="fname">سطر ACL (نحو IOS)</div>
+  <div class="fdesc">این فیلد تنها جایی در کل برنامه است که دستور خام سیسکو تایپ
+    می‌کنید؛ اگر با این نحو آشنا نیستید، بهتر است از بخش‌های آماده («اعتماد صفر» یا
+    «دسترسی از خارج») استفاده کنید.</div>
+  <div class="fexample">مثال: <code>permit tcp any host 10.0.0.5 eq 443</code></div></div>
+
+<h2 class="sec" id="qos">کیفیت سرویس (QoS)</h2>
+<div class="box info"><b class="tag">ℹ️</b> <b>QoS به زبان ساده:</b> وقتی شبکه شلوغ
+  می‌شود، QoS تضمین می‌کند ترافیک حساس‌به‌تأخیر (مثل تماس تلفن VoIP) زودتر از دانلود
+  یک فایل بزرگ عبور کند؛ در غیر این صورت صدای تماس قطع‌وصل می‌شود.</div>
+<div class="field"><div class="fname">حالت اعتماد</div>
+  <div class="fdesc">سوئیچ به چه علامت‌گذاری اولویتی که خود دستگاه (مثل تلفن) اعلام
+    می‌کند اعتماد کند؛ <b>DSCP</b> رایج‌ترین انتخاب است.</div></div>
+<div class="field"><div class="fname">Auto-QoS برای تلفن سیسکو</div>
+  <div class="fdesc">یک دستور آماده سیسکو که خودکار بهترین تنظیمات صف‌بندی را برای
+    تلفن‌های IP اعمال می‌کند؛ اگر از تلفن سیسکو استفاده می‌کنید روشن بگذارید.</div></div>
+<div class="field"><div class="fname">پورت‌های تلفن IP</div>
+  <div class="fdesc">فهرست پورت‌هایی که Auto-QoS روی آن‌ها اعمال شود.</div>
+  <div class="fexample">مثال: <code>Gi1/0/5</code></div></div>
+
+<h2 class="sec" id="external">دسترسی از خارج از شبکه</h2>
+<div class="box danger"><b class="tag">🚪</b> این بخش مشخص می‌کند <b>چه کسی از بیرون
+  شبکه داخلی</b> اجازه ورود دارد — مثلاً یک دفتر دیگر یا یک پیمانکار از راه دور. پیش
+  از فعال‌کردن، حتماً آدرس خودتان را به فهرست مجاز اضافه کنید وگرنه ممکن است دسترسی
+  مدیریتی خودتان را از بیرون قطع کنید.</div>
+<div class="field"><div class="fname">رفتار پیش‌فرض</div>
+  <div class="fdesc"><b>مسدودسازی</b> (توصیه‌شده) یعنی هر آدرسی که در فهرست زیر
+    نباشد رد می‌شود. <b>اجازه</b> یعنی همه چیز باز است و فهرست عملاً بی‌اثر می‌شود —
+    توصیه نمی‌شود.</div></div>
+<div class="field"><div class="fname">محل اعمال</div>
+  <div class="fdesc">این کنترل روی کدام پورت‌ها اعمال شود: پورت‌های آپلینک (اتصال به
+    بیرون)، اینترفیس‌های VLAN، یا هر دو.</div></div>
+
+<h3 class="sub">آدرس‌های مجاز از بیرون — افزودن آدرس مجاز</h3>
+<table><thead><tr><th>ستون</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>آدرس مبدأ</td><td>یک IP تکی یا یک زیرشبکه کامل که اجازه ورود دارد</td>
+  <td><code>203.0.113.5</code> یا <code>198.51.100.0/24</code></td></tr>
+<tr><td>مقصد مجاز</td><td>اگر خالی بگذارید یعنی به همه مقصدهای داخلی اجازه دارد؛
+  برای محدودکردن بیشتر، یک مقصد دقیق بدهید</td><td><code>10.99.0.2</code></td></tr>
+<tr><td>پروتکل / پورت</td><td>چه نوع ترافیکی مجاز باشد</td><td>tcp، پورت <code>443</code></td></tr>
+<tr><td>توضیح</td><td>یادداشت این قاعده</td><td><b>دفتر مرکزی</b></td></tr>
+</tbody></table>
+
+<!-- ===================================================== بخش چهارم ===================================================== -->
+<div class="part-title">
+  <div class="num">بخش چهارم</div>
+  <h1>نظارت، گزارش‌گیری و ابزارهای پیشرفته</h1>
+  <div class="d">صفحاتی که بعد از پیکربندی اولیه، روزبه‌روز از آن‌ها استفاده خواهید کرد</div>
+</div>
+
+<h2 class="sec" id="dashboard">داشبورد</h2>
+<p>نخستین صفحه‌ای که بعد از ورود می‌بینید. نمای کلی تمام شبکه را یک‌جا نشان می‌دهد:</p>
+<ul class="plain">
+<li><b>تعداد دستگاه ثبت‌شده</b>، <b>میانگین امتیاز امنیتی</b> کل ناوگان</li>
+<li><b>یافته بحرانی و بالا</b> — تعداد مشکلات امنیتی مهمی که باید فوراً رسیدگی شود</li>
+<li><b>هشدار فعال</b> — کلیک روی آن شما را به صفحه هشدارها می‌برد</li>
+<li>جدول همه دستگاه‌ها با VLANها، وضعیت اتصال و امتیاز امنیتی هرکدام</li>
+<li>روند تغییر امتیاز امنیتی در طول زمان (نمودار)</li>
+<li>آخرین تغییرات پیکربندی و رویدادهای سامانه</li>
+</ul>
+
+<h2 class="sec" id="live">وضعیت زنده</h2>
+<p>با زدن این گزینه، برنامه بلافاصله و زنده با SSH به سوئیچ انتخاب‌شده وصل می‌شود و
+وضعیت واقعی این لحظه را می‌خواند: کدام پورت متصل است، چه چیزی به آن وصل شده، کدام
+VLAN فعال است، همسایه‌های CDP، و وضعیت Port-Security.</p>
+<div class="box tip"><b class="tag">💡</b> این صفحه برخلاف بقیه بخش‌ها، هیچ چیزی را
+  ویرایش نمی‌کند — فقط برای «دیدن وضعیت فعلی واقعی» است، نه برنامه‌ریزی تغییر.</div>
+
+<h2 class="sec" id="scan">اسکن امنیتی</h2>
+<p>موتور اسکن بیش از ۶۰ قاعده (بر پایه استانداردهای CIS Cisco IOS Benchmark و NIST
+SP 800-53) را روی پیکربندی بررسی می‌کند و یک <b>امتیاز ۰ تا ۱۰۰</b> و <b>رتبه A تا F</b>
+می‌دهد. سه نوع اسکن می‌توانید اجرا کنید:</p>
+<table><thead><tr><th>گزینه</th><th>چه چیزی را بررسی می‌کند</th></tr></thead>
+<tbody>
+<tr><td><b>اسکن آخرین نسخه</b></td><td>آخرین پیکربندی ذخیره‌شده (پشتیبان یا بازخوانی‌شده)</td></tr>
+<tr><td><b>اسکن پیکربندی در حال ویرایش</b></td><td>همان چیزی که الان در ویزارد تایپ
+  کرده‌اید، حتی اگر هنوز اعمال نشده</td></tr>
+<tr><td><b>اسکن زنده از دستگاه</b></td><td>مستقیماً به سوئیچ وصل می‌شود و وضعیت واقعی
+  همین الان را اسکن می‌کند</td></tr>
+</tbody></table>
+<p>هر یافته شامل: شدت (بحرانی/بالا/متوسط/پایین/اطلاعاتی)، توضیح مشکل، موارد متأثر، و
+یک <b>دستور اصلاح آماده</b> است که می‌توانید مستقیم کپی کنید. دکمه «ساخت اسکریپت
+اصلاح» همه این دستورها را یک‌جا جمع می‌کند.</p>
+
+<h2 class="sec" id="alerts">هشدارها و مانیتورینگ هوشمند</h2>
+<p>سامانه هر چند دقیقه یک‌بار (پیش‌فرض هر ۲ دقیقه)، بدون نیاز به کار شما، ۱۲ قاعده فنی
+و امنیتی را بررسی می‌کند. اگر مشکلی پیدا شود، یک هشدار در این صفحه و نشان قرمز روی
+منو ظاهر می‌شود.</p>
+<table><thead><tr><th>هشدار</th><th>یعنی چه و چرا مهم است</th></tr></thead>
+<tbody>
+<tr><td>پرش مکرر لینک</td><td>یک پورت در بازه کوتاهی بیش‌ازحد روشن/خاموش شده — معمولاً
+  یعنی کابل یا SFP معیوب است</td></tr>
+<tr><td>پورت Err-Disabled</td><td>یک پورت به‌خاطر نقض یک محافظت (BPDU Guard و…) خودکار
+  خاموش شده</td></tr>
+<tr><td>دستگاه در دسترس نیست</td><td>آخرین تلاش اتصال یا پشتیبان‌گیری ناموفق بوده</td></tr>
+<tr><td>امتیاز امنیتی پایین / افت ناگهانی امتیاز</td><td>وضعیت امنیتی ضعیف شده —
+  معمولاً یعنی یک تغییر ناامن اعمال شده</td></tr>
+<tr><td>یافته امنیتی بحرانی تازه</td><td>در آخرین اسکن، یک مشکل جدی جدید ظاهر شده</td></tr>
+<tr><td>تلاش مشکوک ورود</td><td>چند تلاش ناموفق ورود از یک آدرس در بازه کوتاه — احتمال
+  حمله حدس رمز</td></tr>
+<tr><td>تغییر پیکربندی خارج از سامانه</td><td>کسی مستقیماً روی خود سوئیچ (نه از طریق
+  این برنامه) تغییری داده است</td></tr>
+<tr><td>پشتیبان قدیمی</td><td>مدت زیادی از آخرین پشتیبان‌گیری موفق گذشته</td></tr>
+<tr><td>نقض Port-Security</td><td>یک پورت تعداد MAC غیرمجاز دیده — احتمال دستگاه
+  غیرمجاز</td></tr>
+<tr><td><b>تعداد دستگاه غیرمجاز روی یک پورت</b></td><td>روی یک پورت کاربر عادی، بیش از
+  حد مجاز آن پورت دستگاه دیده شده — نشانه اتصال یک سوئیچ یا هاب غیرمجاز که چند نفر از
+  یک پریز استفاده می‌کنند</td></tr>
+<tr><td>شکست پشتیبان‌گیری خودکار</td><td>تلاش پشتیبان‌گیری زمان‌بندی‌شده ناموفق بوده</td></tr>
+</tbody></table>
+
+<h3 class="sub">فعال/غیرفعال کردن هر هشدار</h3>
+<p>از منوی <b>«تنظیمات → قواعد مانیتورینگ هوشمند و هشدار»</b> هر قاعده بالا را جداگانه
+می‌توانید خاموش کنید یا آستانه آن را تغییر دهید (مثلاً «چند بار پرش لینک در چند
+دقیقه» قابل تنظیم است).</p>
+<div class="box warn"><b class="tag">⚠️</b> برای قاعده «تعداد دستگاه غیرمجاز روی یک
+  پورت» یک گزینه ویژه هست: <b>«غیرفعال‌سازی خودکار پورت»</b>. اگر این را روشن کنید،
+  به‌محض نقض قاعده، سامانه خودش با SSH وارد سوئیچ می‌شود و همان پورت را خاموش می‌کند
+  — بدون نیاز به دخالت دستی شما. این کلید <b>پیش‌فرض خاموش</b> است؛ تا وقتی روشن
+  نکنید، سامانه فقط هشدار می‌دهد.</div>
+
+<h3 class="sub">استثنا کردن یک پورت از این هشدار</h3>
+<p>پورت‌هایی با نقش فنی «ترانک»، «آپلینک»، «اکسس‌پوینت»، «کاربر+تلفن» یا «سوئیچ/هاب
+مجاز» به‌طور کامل از هشدار «تعداد دستگاه غیرمجاز» مستثنی‌اند، چون طبیعتاً چند دستگاه
+پشت آن‌ها قرار دارد (توضیح کامل در مرحله ۶ ویزارد).</p>
+
+<h2 class="sec" id="topology">نقشه توپولوژی شبکه</h2>
+<p>این صفحه از اطلاعات CDP (که هر سوئیچ سیسکو خودکار به همسایه‌هایش اعلام می‌کند)
+استفاده می‌کند تا یک نقشه تصویری از اتصال سوئیچ‌های شما به یکدیگر بسازد — بدون اینکه
+شما چیزی دستی وارد کنید. برای اینکه این نقشه به‌روز باشد، باید حداقل یک‌بار از هر
+دستگاه «پایش اکنون» گرفته باشید (از صفحه «سابقه لینک و کاربران»).</p>
+<ul class="plain">
+<li><b>گره سبز</b> — دستگاه آنلاین؛ <b>گره قرمز</b> — در دسترس نیست؛
+  <b>گره بنفش با خط‌چین</b> — دستگاهی که در این برنامه ثبت نشده (مثلاً سوئیچ یک
+  واحد دیگر یا یک پرینتر) ولی سوئیچ شما آن را به‌عنوان همسایه گزارش کرده.</li>
+<li>کلیک روی هر گره مدیریت‌شده، مستقیم شما را به همان دستگاه می‌برد.</li>
+</ul>
+
+<h2 class="sec" id="golden">پیکربندی طلایی</h2>
+<div class="box info"><b class="tag">ℹ️</b> این ابزار برای وقتی است که چند سوئیچ دارید
+  و می‌خواهید مطمئن شوید همه آن‌ها از نظر <b>سیاست‌های امنیتی</b> (نه تنظیمات اختصاصی
+  مثل VLAN یا نام) یکسان هستند.</div>
+<div class="steps">
+<div class="step"><h4>انتخاب دستگاه طلایی</h4>
+  <p>یکی از سوئیچ‌های خود را که پیکربندی آن را «نمونه درست و استاندارد» می‌دانید،
+  از فهرست کشویی انتخاب و ذخیره کنید (فقط مدیران اجازه این کار را دارند).</p></div>
+<div class="step"><h4>بررسی گزارش انطباق</h4>
+  <p>سامانه خودکار بخش‌های سیاستی (سخت‌سازی، AAA، DHCP Snooping، STP، NTP/SSH، لاگ) هر
+  دستگاه دیگر را با همین دستگاه مرجع مقایسه می‌کند و دقیقاً نشان می‌دهد کدام مقدار
+  در کدام دستگاه متفاوت است.</p></div>
+</div>
+<p>تنظیمات مختص هر دستگاه — نام میزبان، فهرست VLAN، آدرس IP پورت‌ها — عمداً از این
+مقایسه خارج‌اند، چون طبیعتاً باید بین دستگاه‌ها متفاوت باشند؛ فقط چیزهایی مقایسه
+می‌شود که باید در کل سازمان یکسان باشد.</p>
+<div class="box tip"><b class="tag">🔒</b> اگر یکی از تفاوت‌ها مربوط به یک رمز یا
+  کلید محرمانه باشد (مثل کلید RADIUS)، مقدار واقعی هرگز نشان داده نمی‌شود — فقط
+  می‌گوید «این مقدار متفاوت است».</div>
+
+<h2 class="sec" id="links">سابقه لینک، دستگاه‌های متصل و ترافیک پورت</h2>
+<p>این صفحه چهار زبانه (تب) دارد. برای اینکه داده داشته باشند، باید حداقل یک‌بار دکمه
+<b>«پایش اکنون»</b> را زده باشید (یا پایش خودکار را از تنظیمات فعال کنید).</p>
+<table><thead><tr><th>تب</th><th>چه نشان می‌دهد</th></tr></thead>
+<tbody>
+<tr><td><b>وضعیت پورت‌ها</b></td><td>وضعیت فعلی هر پورت، از کِی بالاست، چه دستگاهی
+  (MAC/IP/نام/سازنده) به آن وصل است، و <b>تعداد دستگاه</b> دیده‌شده روی آن پورت (اگر
+  بیشتر از یک باشد، با رنگ زرد هشدار داده می‌شود)</td></tr>
+<tr><td><b>سابقه تغییر لینک</b></td><td>تاریخچه کامل بالا/پایین‌شدن هر پورت در طول
+  زمان</td></tr>
+<tr><td><b>دستگاه‌های شناسایی‌شده</b></td><td>فهرست همه دستگاه‌هایی که تابه‌حال روی
+  این سوئیچ دیده شده‌اند</td></tr>
+<tr><td><b>ترافیک پورت‌ها</b></td><td>نمودار نرخ ورودی/خروجی (بر حسب بیت بر ثانیه) هر
+  پورت در طول زمان؛ یک پورت و یک بازه زمانی (۶ ساعت تا ۳۰ روز) انتخاب کنید</td></tr>
+</tbody></table>
+<div class="box tip"><b class="tag">💡</b> برای اینکه نمودار ترافیک پیوسته و بدون
+  نیاز به کلیک دستی پر شود، از «تنظیمات → پایش خودکار ترافیک پورت و توپولوژی»، گزینه
+  را فعال و یک بازه (مثلاً هر ۱۵ دقیقه) انتخاب کنید.</div>
+
+<h2 class="sec" id="reports">گزارش‌های مدیریتی</h2>
+<p>پنج نوع گزارش آماده چاپ (HTML) و برخی با خروجی CSV:</p>
+<ul class="plain">
+<li><b>امنیتی</b> — همان نتیجه اسکن امنیتی، به‌صورت سند رسمی</li>
+<li><b>انطباق</b> — وضعیت انطباق با حوزه‌های کنترلی استاندارد (کنترل دسترسی، هویت،
+  امنیت لایه ۲، DHCP/ARP، ثبت رویداد، SNMP، اعتماد صفر)</li>
+<li><b>پورت‌ها</b> — فهرست کامل پورت‌ها و حفاظت‌های هرکدام</li>
+<li><b>VLAN</b> — فهرست VLANها و پورت‌های عضو هرکدام</li>
+<li><b>تاریخچه تغییرات</b> — همه اعمال/شبیه‌سازی‌ها و رویدادهای حسابرسی</li>
+</ul>
+<div class="field"><div class="fname">منبع گزارش</div>
+  <div class="fdesc">می‌توانید انتخاب کنید گزارش بر اساس «آخرین نسخه دستگاه» ساخته
+    شود یا «پیکربندی در حال ویرایش».</div></div>
+
+<h2 class="sec" id="backup">پشتیبان‌گیری و بازگردانی</h2>
+<h3 class="sub">گرفتن پشتیبان</h3>
+<p>با دکمه «پشتیبان‌گیری اکنون»، سامانه با SSH به دستگاه وصل می‌شود،
+<span class="mono">show running-config</span> (و در صورت انتخاب، startup-config) را
+می‌خواند و با یک اثرانگشت SHA-256 ذخیره می‌کند تا بعداً بتوان صحت آن را تأیید کرد.</p>
+
+<h3 class="sub">پشتیبان‌گیری خودکار (زمان‌بند)</h3>
+<div class="field"><div class="fname">بازه پشتیبان‌گیری</div>
+  <div class="fdesc">هر چند وقت یک‌بار از همه دستگاه‌های دارای اعتبارنامه، خودکار
+    پشتیبان گرفته شود.</div>
+  <div class="fexample">مثال: هر ۲۴ ساعت (روزانه)</div></div>
+<div class="field"><div class="fname">تعداد نسخه نگه‌داشته‌شده برای هر دستگاه</div>
+  <div class="fdesc">نسخه‌های قدیمی‌تر از این تعداد خودکار حذف می‌شوند (نسخه‌های
+    «سنجاق‌شده» هرگز حذف نمی‌شوند).</div>
+  <div class="fexample">مثال: <code>50</code></div></div>
+
+<h3 class="sub">بازگردانی یک نسخه</h3>
+<p>روی هر نسخه در فهرست، دکمه «بازگردانی» را بزنید. یک پنجره پیش‌نمایش باز می‌شود:</p>
+<div class="field"><div class="fname">حالت بازگردانی</div>
+  <div class="fdesc"><b>ادغام</b> (پیش‌فرض) فقط دستورهای همان نسخه را دوباره ارسال
+    می‌کند؛ تنظیماتی که بعداً روی دستگاه اضافه شده حذف نمی‌شوند. <b>جایگزینی کامل</b>
+    دقیقاً به همان وضعیت نسخه برمی‌گرداند (نیاز به فعال‌بودن SCP روی سوئیچ دارد).</div></div>
+<div class="field"><div class="fname">شبکه ایمن بازگشت</div>
+  <div class="fdesc">مثل همان گزینه در مرحله آخر ویزارد — اگر اتصال قطع شد، سوئیچ
+    خودکار برمی‌گردد.</div></div>
+<div class="field"><div class="fname">عبارت تأیید</div>
+  <div class="fdesc">برای جلوگیری از بازگردانی تصادفی، باید کلمه <span class="kbd">RESTORE</span>
+    را دقیقاً تایپ کنید.</div></div>
+<div class="box tip"><b class="tag">✅</b> پیش از هر بازگردانی، سامانه خودکار یک
+  پشتیبان «سنجاق‌شده» از وضعیت فعلی دستگاه می‌گیرد — یعنی حتی اگر بازگردانی اشتباه
+  بود، همیشه راه برگشت دارید.</div>
+
+<h2 class="sec" id="history">تاریخچه ویرایش پیکربندی</h2>
+<p>برخلاف «پشتیبان‌گیری» که عکس کامل پیکربندی دستگاه است، این بخش نشان می‌دهد
+<b>چه کسی، چه فیلدی را، چه زمانی و از چه مقداری به چه مقداری</b> تغییر داده —
+مثل تاریخچه ویرایش یک سند. مقادیر محرمانه (رمزها، کلیدها) همیشه پوشانده نمایش داده
+می‌شوند. با دکمه «بازگرداندن»، می‌توانید پیکربندی در حال ویرایش را به همان نقطه از
+تاریخچه برگردانید (بدون اینکه چیزی روی خود دستگاه اعمال شود).</p>
+
+<h2 class="sec" id="audit">حسابرسی و سابقه ورود</h2>
+<p>دو زبانه: <b>«عملیات کاربران»</b> (چه کسی چه کاری در برنامه انجام داده — مثل افزودن
+دستگاه، تغییر تنظیمات) و <b>«سابقه ورود»</b> (هر تلاش ورود موفق یا ناموفق، با آدرس IP
+و در صورت امکان آدرس MAC). کاربران غیرمدیر فقط سابقه ورود خودشان را می‌بینند.</p>
+<div class="box info"><b class="tag">ℹ️</b> آدرس MAC تنها زمانی در دسترس است که کاربر
+  در همان شبکه محلی سرور این برنامه باشد؛ اگر از پشت یک مسیریاب وصل شوید، این ستون
+  خالی می‌ماند — این یک محدودیت فنی ذاتی است، نه نقص برنامه.</div>
+
+<!-- ===================================================== بخش پنجم ===================================================== -->
+<div class="part-title">
+  <div class="num">بخش پنجم</div>
+  <h1>مدیریت سامانه</h1>
+  <div class="d">مدیریت کاربران خود برنامه، نقش دستگاه‌های متصل، و تنظیمات کلی</div>
+</div>
+
+<h2 class="sec" id="users">کاربران و سطوح دسترسی</h2>
+<p>این بخش کاربران <b>خود این برنامه</b> را مدیریت می‌کند (نه کاربران روی سوئیچ).
+سه سطح دسترسی وجود دارد:</p>
+<table><thead><tr><th>نقش</th><th>چه کاری می‌تواند بکند</th></tr></thead>
+<tbody>
+<tr><td><b>بیننده (Viewer)</b></td><td>فقط مشاهده — داشبورد، گزارش‌ها، سابقه لینک؛
+  نمی‌تواند چیزی تغییر دهد یا اعمال کند. رمزهای محرمانه به این نقش هرگز نشان داده
+  نمی‌شود.</td></tr>
+<tr><td><b>اپراتور (Operator)</b></td><td>می‌تواند پیکربندی را ویرایش، اسکن، پشتیبان‌گیری
+  و حتی روی دستگاه اعمال کند؛ اما نمی‌تواند کاربر جدید بسازد یا تنظیمات کلی سامانه
+  را تغییر دهد.</td></tr>
+<tr><td><b>مدیر (Admin)</b></td><td>دسترسی کامل؛ تنها نقشی که می‌تواند کاربر بسازد،
+  نقش‌های دستگاه را تعریف کند، دستگاه طلایی را انتخاب کند و تنظیمات سامانه را
+  تغییر دهد.</td></tr>
+</tbody></table>
+
+<h3 class="sub">افزودن کاربر جدید — فیلدها</h3>
+<div class="field"><div class="fname">نام کاربری <span class="ftype">الزامی</span></div>
+  <div class="fexample">مثال: <code>viewer1</code></div></div>
+<div class="field"><div class="fname">گذرواژه</div>
+  <div class="fdesc">همان قوانین گذرواژه حساب مدیر (حداقل ۱۰ کاراکتر، ترکیب حروف/عدد/نماد).</div></div>
+<div class="field"><div class="fname">نقش</div>
+  <div class="fdesc">یکی از سه نقش بالا را انتخاب کنید.</div></div>
+
+<h2 class="sec" id="portroles">نقش دستگاه‌های متصل به پورت</h2>
+<p>این «نقش» با «نقش فنی پورت» (مثل ترانک/کاربر) فرق دارد — این یکی مشخص می‌کند
+<b>چه نوع دستگاهی</b> پشت پورت وصل است (مثل POS یا رادیولوژی)، برای رنگ‌بندی در نمای
+کلی پورت‌ها و مقادیر پیشنهادی. نقش‌های پیش‌فرض آماده:</p>
+<table><thead><tr><th>نقش</th><th>توضیح</th><th>حداکثر MAC پیشنهادی</th></tr></thead>
+<tbody>
+<tr><td>💻 ایستگاه کاری</td><td>رایانه کاربران عادی</td><td>۳</td></tr>
+<tr><td>☎️ تلفن IP</td><td>تلفن تحت شبکه با VLAN صوت</td><td>۳</td></tr>
+<tr><td>🖨️ چاپگر</td><td>چاپگر شبکه با MAC ثابت</td><td>۱</td></tr>
+<tr><td>💳 دستگاه POS</td><td>پایانه فروش — فقط ارتباط با سرور پرداخت</td><td>۱</td></tr>
+<tr><td>🩺 تجهیزات پزشکی</td><td>دستگاه‌های پزشکی عمومی</td><td>۱</td></tr>
+<tr><td>🩻 دستگاه رادیولوژی</td><td>تجهیزات تصویربرداری و PACS</td><td>۱</td></tr>
+<tr><td>📹 دوربین مداربسته</td><td>دوربین IP — بدون دسترسی به شبکه داخلی</td><td>۱</td></tr>
+<tr><td>🖥️ سرور</td><td>سرور با آدرس ثابت</td><td>—</td></tr>
+<tr><td>📶 اکسس‌پوینت</td><td>نقطه دسترسی بی‌سیم</td><td>—</td></tr>
+<tr><td>🌍 مهمان</td><td>دستگاه مهمان — فقط اینترنت</td><td>۲</td></tr>
+<tr><td>🔌 تجهیز IoT</td><td>سنسور، کنترلر و تجهیزات هوشمند</td><td>۱</td></tr>
+</tbody></table>
+<p>با دکمه «+ نقش جدید» می‌توانید نقش دلخواه خودتان را هم بسازید:</p>
+<table><thead><tr><th>فیلد</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>شناسه انگلیسی</td><td>یک کد یکتا، بدون فاصله</td><td><code>radiology</code></td></tr>
+<tr><td>عنوان فارسی</td><td>نام نمایشی</td><td><b>دستگاه رادیولوژی</b></td></tr>
+<tr><td>نماد</td><td>یک شکلک برای نمایش سریع</td><td><code>🩻</code></td></tr>
+<tr><td>رنگ</td><td>رنگ این نقش در نمای پورت‌ها</td><td>یک رنگ دلخواه</td></tr>
+<tr><td>حداکثر MAC مجاز</td><td>وقتی این نقش را به یک پورت اختصاص دهید، این عدد
+  به‌عنوان مقدار پیشنهادی Port-Security آن پورت استفاده می‌شود</td><td><code>1</code></td></tr>
+<tr><td>سیاست Zero-Trust پیشنهادی</td><td>سیاست دسترسی پیشنهادی برای این نوع دستگاه</td>
+  <td>محدود به مقصد</td></tr>
+<tr><td>مستثنی از DHCP</td><td>آیا دستگاه‌های این نقش معمولاً IP ثابت دارند؟</td><td>بله</td></tr>
+</tbody></table>
+
+<h2 class="sec" id="settings">تنظیمات سامانه</h2>
+<table><thead><tr><th>تنظیم</th><th>توضیح</th><th>مثال</th></tr></thead>
+<tbody>
+<tr><td>بسته امنیتی پیش‌فرض</td><td>برای دستگاه‌های جدید، کدام بسته پیش‌فرض انتخاب
+  شود</td><td>سخت‌شده</td></tr>
+<tr><td>مدت پیش‌فرض شبکه ایمن بازگشت</td><td>مقدار پیش‌فرض دقیقه در مرحله اعمال</td>
+  <td><code>5</code></td></tr>
+<tr><td>اجبار شبکه ایمن هنگام اعمال</td><td>اگر روشن باشد، نمی‌توانید بدون «شبکه ایمن
+  بازگشت» اعمال کنید</td><td>—</td></tr>
+<tr><td>اسکن خودکار پس از هر اعمال</td><td>بعد از هر اعمال موفق، خودکار یک اسکن
+  امنیتی تازه انجام شود</td><td>—</td></tr>
+<tr><td>تعداد نسخه‌های نگه‌داری‌شده</td><td>همان مقدار بخش پشتیبان‌گیری</td><td><code>50</code></td></tr>
+<tr><td>پایش خودکار ترافیک پورت و توپولوژی</td><td>فعال/غیرفعال، و هر چند دقیقه یک‌بار
+  (۵ تا ۱۲۰ دقیقه) سامانه خودکار به دستگاه‌ها وصل شود</td><td>هر ۱۵ دقیقه</td></tr>
+<tr><td>نگه‌داری سابقه لینک و ترافیک (روز)</td><td>سابقه قدیمی‌تر از این مدت خودکار
+  پاک می‌شود (سابقه ترافیک حداکثر ۳۰ روز نگه‌داری می‌شود)</td><td><code>180</code></td></tr>
+</tbody></table>
+
+<!-- ===================================================== بخش ششم ===================================================== -->
+<div class="part-title">
+  <div class="num">بخش ششم</div>
+  <h1>مرجع و دانستنی‌ها</h1>
+  <div class="d">واژه‌نامه ساده، پرسش‌های متداول و سیاهه نهایی</div>
+</div>
+
+<h2 class="sec" id="glossary">واژه‌نامه ساده</h2>
+<dl class="glossary">
+<dt>سوئیچ (Switch)</dt><dd>دستگاهی که چند کامپیوتر/دستگاه را با کابل شبکه به هم وصل
+  می‌کند و ترافیک بین آن‌ها را هدایت می‌کند.</dd>
+
+<dt>پورت (Port)</dt><dd>هر یک از سوکت‌های فیزیکی پشت سوئیچ که کابل شبکه به آن وصل
+  می‌شود.</dd>
+
+<dt>VLAN</dt><dd>یک شبکه مجازی مستقل داخل همان سوئیچ فیزیکی؛ مثل تقسیم یک ساختمان به
+  چند دفتر جدا با دیوار، بدون نیاز به ساختن ساختمان‌های جدا.</dd>
+
+<dt>ترانک (Trunk)</dt><dd>یک اتصال بین دو سوئیچ که همزمان چند VLAN را حمل می‌کند؛ هر
+  بسته با یک برچسب VLAN مشخص می‌شود تا سوئیچ مقابل بداند متعلق به کدام VLAN است.</dd>
+
+<dt>DHCP</dt><dd>سرویسی که خودکار آدرس IP به دستگاه‌های تازه‌وصل‌شده می‌دهد؛ بدون آن
+  باید روی هر کامپیوتر دستی آدرس IP تنظیم کنید.</dd>
+
+<dt>DHCP Snooping</dt><dd>حفاظتی که جلوی سرور DHCP جعلی/غیرمجاز را می‌گیرد (توضیح
+  کامل در مرحله ۷ ویزارد).</dd>
+
+<dt>Port-Security</dt><dd>محدودکردن تعداد دستگاه (آدرس MAC) مجاز روی هر پورت؛ از
+  وصل‌کردن یک سوئیچ غیرمجاز یا دستگاه ناشناس جلوگیری می‌کند.</dd>
+
+<dt>STP — درخت پوشا (Spanning-Tree)</dt><dd>پروتکلی که از ایجاد «حلقه شبکه» جلوگیری
+  می‌کند. اگر دو سوئیچ با دو کابل به هم وصل شوند، بدون STP بسته‌ها بی‌نهایت در حلقه
+  می‌چرخند و کل شبکه را فلج می‌کنند؛ STP خودکار یکی از مسیرها را به‌صورت پشتیبان
+  غیرفعال نگه می‌دارد.</dd>
+
+<dt>802.1X</dt><dd>روشی که هر دستگاه، پیش از اجازه ورود به شبکه، باید هویت خودش را
+  (مثل نام کاربری/رمز یا گواهی دیجیتال) ثابت کند — شبیه کارت ورود در دستگاه‌های
+  امنیتی ساختمان.</dd>
+
+<dt>RADIUS</dt><dd>یک سرور مرکزی که احراز هویت (تأیید هویت کاربر یا دستگاه) را برای
+  چند سوئیچ/روتر هم‌زمان انجام می‌دهد؛ به‌جای اینکه روی هر سوئیچ جداگانه کاربر
+  بسازید.</dd>
+
+<dt>ACL — لیست کنترل دسترسی</dt><dd>یک فهرست قانون که مشخص می‌کند چه ترافیکی مجاز و
+  چه ترافیکی مسدود است؛ شبیه فهرست مهمانان مجاز در ورودی یک ساختمان.</dd>
+
+<dt>Zero-Trust (اعتماد صفر)</dt><dd>یک فلسفه امنیتی: هیچ دستگاهی فقط به‌خاطر اینکه
+  «داخل شبکه» است قابل‌اعتماد نیست؛ هرکدام باید جداگانه احراز هویت و محدود شود
+  (توضیح کامل در مرحله ۹ ویزارد).</dd>
+
+<dt>SSH در برابر Telnet</dt><dd>هر دو روش اتصال از راه دور به خط فرمان سوئیچ هستند؛
+  SSH رمزنگاری‌شده و امن است، Telnet متن‌باز و ناامن — همیشه SSH را ترجیح دهید.</dd>
+
+<dt>SNMP</dt><dd>پروتکلی که نرم‌افزارهای مانیتورینگ (مثل Zabbix) با آن وضعیت سوئیچ
+  (دما، ترافیک، خطاها) را از راه دور می‌خوانند.</dd>
+
+<dt>Syslog</dt><dd>سرویس ارسال پیام‌های رویداد (خطا، هشدار، ورود/خروج) سوئیچ به یک
+  سرور مرکزی برای نگه‌داری طولانی‌مدت و بررسی بعدی.</dd>
+
+<dt>NTP</dt><dd>سرویس هم‌گام‌سازی ساعت دقیق بین همه دستگاه‌های شبکه؛ بدون آن، مقایسه
+  زمان رویدادهای چند دستگاه با هم غیرممکن می‌شود.</dd>
+
+<dt>QoS — کیفیت سرویس</dt><dd>اولویت‌دهی به ترافیک حساس (مثل تماس صوتی) در زمان
+  شلوغی شبکه.</dd>
+
+<dt>EtherChannel / پورت‌چنل</dt><dd>چسباندن چند کابل فیزیکی به‌صورت یک لینک منطقی
+  پرسرعت و مقاوم در برابر قطعی یک کابل.</dd>
+
+<dt>Dry-Run (شبیه‌سازی)</dt><dd>نمایش اینکه «اگر اعمال کنید چه می‌شود»، بدون آنکه
+  واقعاً چیزی تغییر کند — مثل پیش‌نمایش چاپ پیش از چاپ واقعی.</dd>
+
+<dt>پشتیبان‌گیری (Snapshot)</dt><dd>یک عکس کامل از پیکربندی فعلی سوئیچ در یک لحظه
+  مشخص، که بعداً می‌توان به آن برگشت.</dd>
+</dl>
+
+<h2 class="sec" id="faq">پرسش‌های متداول</h2>
+
+<h3 class="sub">اگر پس از اعمال پیکربندی، اتصالم قطع شود چه می‌شود؟</h3>
+<p>اگر گزینه «شبکه ایمن بازگشت» را روشن کرده باشید (که توصیه اکید می‌شود)، سوئیچ خودش
+بعد از چند دقیقه به پیکربندی قبل از اعمال برمی‌گردد و دوباره در دسترس قرار می‌گیرید.
+اگر این گزینه را خاموش کرده بودید، باید فیزیکی (از طریق پورت کنسول) به سوئیچ دسترسی
+پیدا کنید.</p>
+
+<h3 class="sub">چطور بفهمم چه کسی چه تغییری داده؟</h3>
+<p>از منوی «تاریخچه ویرایش» (برای تغییرات داخل این برنامه) یا «حسابرسی» (برای همه
+عملیات کاربران) استفاده کنید.</p>
+
+<h3 class="sub">آیا می‌توانم چند سوئیچ را هم‌زمان مدیریت کنم؟</h3>
+<p>بله. هر سوئیچ را جداگانه در «دستگاه‌ها» ثبت کنید و از فهرست کشویی بالای منو بین
+آن‌ها جابه‌جا شوید. برای مقایسه و همسان‌سازی تنظیمات امنیتی بین چند سوئیچ، از
+«پیکربندی طلایی» استفاده کنید.</p>
+
+<h3 class="sub">نمی‌دانم کدام بسته امنیتی را انتخاب کنم، چه کنم؟</h3>
+<p>«سخت‌شده (Hardened)» را انتخاب کنید؛ این بسته برای اکثر شبکه‌های سازمانی مناسب و
+توصیه ما است. اگر بعداً به سطح بالاتری نیاز داشتید (مثلاً بیمارستان یا بانک)، به
+«اعتماد صفر» ارتقا دهید.</p>
+
+<h3 class="sub">رمزها در این برنامه کجا ذخیره می‌شوند؟ امن است؟</h3>
+<p>رمز عبور دستگاه‌ها با الگوریتم Fernet (ترکیب AES-128-CBC و HMAC-SHA256) رمزنگاری و
+در پایگاه‌داده محلی خود سرور ذخیره می‌شود. گذرواژه ورود به خود برنامه با bcrypt هش
+می‌شود (غیرقابل بازگشت). کاربران با نقش «بیننده» هرگز رمزهای واقعی را نمی‌بینند.</p>
+
+<h3 class="sub">چرا بعضی فیلدها را خالی می‌بینم با وجود اینکه قبلاً مقدار داده بودم؟</h3>
+<p>فیلدهای رمز (مثل رمز enable) به دلایل امنیتی هرگز به‌صورت متن‌باز به مرورگر
+بازگردانده نمی‌شوند؛ اگر خالی بگذارید و ذخیره کنید، مقدار قبلی دست‌نخورده می‌ماند.</p>
+
+<h2 class="sec" id="checklist">سیاهه نهایی پیش از اعمال پیکربندی</h2>
+<div class="box warn">
+<p>پیش از زدن دکمه «اعمال روی دستگاه»، این فهرست را مرور کنید:</p>
+<ul class="plain">
+<li>☐ آدرس خودتان (یا زیرشبکه اتاق مدیریت شبکه) در «شبکه‌های مجاز برای اتصال
+  مدیریتی» وجود دارد؟</li>
+<li>☐ رمز enable و حداقل یک کاربر محلی با رمز قوی تعریف شده است؟</li>
+<li>☐ گزینه «شبکه ایمن بازگشت» روشن است؟</li>
+<li>☐ پیش‌نمایش دستورها را یک‌بار کامل خوانده‌اید؟</li>
+<li>☐ شبیه‌سازی (Dry-Run) را اجرا کرده و نتیجه را بررسی کرده‌اید؟</li>
+<li>☐ اسکن امنیتی اجرا شده و یافته‌های بحرانی برطرف شده‌اند؟</li>
+<li>☐ اگر این سوئیچ از قبل کار می‌کرده، یک پشتیبان تازه از وضعیت فعلی گرفته‌اید؟</li>
+</ul>
+</div>
+
+<div class="footer-note">این آموزش برای سامانه هوشمند پیکربندی سوئیچ سیسکو (نسخه فارسی و
+راست‌چین) تهیه شده است. برای جزئیات نصب، معماری فنی و مرجع کامل API، به فایل
+README.md و پوشه docs/ در مخزن کد پروژه مراجعه کنید.</div>
+
+</body>
+</html>
