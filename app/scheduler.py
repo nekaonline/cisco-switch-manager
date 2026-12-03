@@ -1,8 +1,10 @@
-"""زمان‌بند پشتیبان‌گیری خودکار و ارزیابی دوره‌ای هشدارها.
+"""زمان‌بند پشتیبان‌گیری خودکار، ارزیابی دوره‌ای هشدارها و پایش تله‌متری.
 
 یک رشته پس‌زمینه سبک که در بازه‌های تعیین‌شده از همه دستگاه‌های دارای اعتبارنامه
-پشتیبان می‌گیرد (پیش‌فرض خاموش، از بخش «تنظیمات» فعال می‌شود) و هم‌زمان موتور
-هشدار را در فاصله‌های کوتاه‌تر اجرا می‌کند (نگاه کنید به `app.alerts`).
+پشتیبان می‌گیرد (پیش‌فرض خاموش، از بخش «تنظیمات» فعال می‌شود)، موتور هشدار را
+در فاصله‌های کوتاه‌تر اجرا می‌کند (نگاه کنید به `app.alerts`)، و در صورت فعال
+بودن پایش خودکار، ترافیک پورت و توپولوژی همسایگان را دوره‌ای جمع‌آوری می‌کند
+(نگاه کنید به `app.telemetry`).
 """
 from __future__ import annotations
 
@@ -13,9 +15,12 @@ from . import alerts
 from . import audit as audit_engine
 from . import backup, db
 from . import device as dev
+from . import telemetry
 from .cryptobox import decrypt
 
 ALERT_CHECK_INTERVAL = 120  # هر دو دقیقه، مستقل از بازه پشتیبان‌گیری
+TELEMETRY_MIN_INTERVAL_MINUTES = 5  # حداقل فاصله مجاز، برای جلوگیری از فشار به دستگاه‌ها
+RETENTION_CLEANUP_INTERVAL = 86400  # یک‌بار در روز، پاک‌سازی سابقه قدیمی
 
 _thread: threading.Thread | None = None
 _stop = threading.Event()
@@ -96,6 +101,54 @@ def run_once(trigger: str = "schedule") -> dict[str, Any]:
         _state["running"] = False
 
 
+def telemetry_status() -> dict[str, Any]:
+    enabled = bool(db.get_setting("telemetry_auto_enabled", False))
+    interval = max(TELEMETRY_MIN_INTERVAL_MINUTES,
+                   int(db.get_setting("telemetry_auto_interval_minutes", 15) or 15))
+    last = int(db.get_setting("telemetry_auto_last_run", 0) or 0)
+    return {
+        "enabled": enabled, "interval_minutes": interval,
+        "last_run": last,
+        "last_result": db.get_setting("telemetry_auto_last_result", ""),
+        "next_run": (last or db.now()) + interval * 60 if enabled else 0,
+    }
+
+
+def run_telemetry_once() -> dict[str, Any]:
+    """یک دور پایش تله‌متری (ترافیک، توپولوژی، لینک) از همه دستگاه‌های واجد شرایط."""
+    ok, failed, skipped = 0, 0, 0
+    details: list[str] = []
+    devices = db.rows_to_list(db.query("SELECT * FROM devices ORDER BY id"))
+    for device in devices:
+        if not device.get("host") or not device.get("username") \
+                or not device.get("password_enc"):
+            skipped += 1
+            continue
+        try:
+            telemetry.collect(device, decrypt(device["password_enc"]),
+                              decrypt(device["secret_enc"]),
+                              db.get_setting("telemetry_resolve_dns", False))
+            ok += 1
+        except dev.DeviceError as exc:
+            failed += 1
+            details.append(f"{device['name']}: {exc}")
+        except Exception as exc:  # pragma: no cover - خطای غیرمنتظره
+            failed += 1
+            details.append(f"{device['name']}: خطای غیرمنتظره — {exc}")
+    summary = f"{ok} موفق، {failed} ناموفق، {skipped} رد شده"
+    db.set_setting("telemetry_auto_last_run", db.now())
+    db.set_setting("telemetry_auto_last_result", summary)
+    return {"ok": ok, "failed": failed, "skipped": skipped,
+            "summary": summary, "details": details}
+
+
+def _run_retention_cleanup() -> None:
+    link_days = int(db.get_setting("link_history_days", 180) or 180)
+    telemetry.prune(link_days)
+    telemetry.prune_traffic(max(1, min(link_days, 30)))
+    db.set_setting("retention_cleanup_last_run", db.now())
+
+
 def _loop() -> None:  # pragma: no cover - رشته پس‌زمینه
     while not _stop.is_set():
         try:
@@ -113,6 +166,22 @@ def _loop() -> None:  # pragma: no cover - رشته پس‌زمینه
                 last_eval = int(db.get_setting("alert_eval_last_run", 0) or 0)
                 if db.now() - last_eval >= interval:
                     alerts.evaluate_all()
+        except Exception:
+            pass
+        try:
+            if db.get_setting("telemetry_auto_enabled", False):
+                interval = max(TELEMETRY_MIN_INTERVAL_MINUTES,
+                              int(db.get_setting("telemetry_auto_interval_minutes", 15)
+                                  or 15)) * 60
+                last_tel = int(db.get_setting("telemetry_auto_last_run", 0) or 0)
+                if db.now() - last_tel >= interval:
+                    run_telemetry_once()
+        except Exception:
+            pass
+        try:
+            last_cleanup = int(db.get_setting("retention_cleanup_last_run", 0) or 0)
+            if db.now() - last_cleanup >= RETENTION_CLEANUP_INTERVAL:
+                _run_retention_cleanup()
         except Exception:
             pass
         _stop.wait(CHECK_INTERVAL)

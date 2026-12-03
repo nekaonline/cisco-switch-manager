@@ -289,3 +289,35 @@ def parse_interface_errors(text: str) -> list[dict[str, Any]]:
                 "single_col": int(m.group(7)),
             })
     return rows
+
+
+_IFACE_HEADER_RE = re.compile(
+    r"^(\S+) is (?:up|down|administratively down|deleted)", re.M)
+_IN_RATE_RE = re.compile(r"\d+ minute input rate (\d+) bits/sec, (\d+) packets/sec")
+_OUT_RATE_RE = re.compile(r"\d+ minute output rate (\d+) bits/sec, (\d+) packets/sec")
+_IN_BYTES_RE = re.compile(r"packets input, (\d+) bytes")
+_OUT_BYTES_RE = re.compile(r"packets output, (\d+) bytes")
+
+
+def parse_interface_traffic(text: str) -> list[dict[str, Any]]:
+    """تحلیل «show interfaces» برای نرخ و حجم ترافیک هر پورت."""
+    rows: list[dict[str, Any]] = []
+    headers = list(_IFACE_HEADER_RE.finditer(text))
+    for idx, m in enumerate(headers):
+        start = m.end()
+        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(text)
+        block = text[start:end]
+        in_rate = _IN_RATE_RE.search(block)
+        out_rate = _OUT_RATE_RE.search(block)
+        in_bytes = _IN_BYTES_RE.search(block)
+        out_bytes = _OUT_BYTES_RE.search(block)
+        rows.append({
+            "port": m.group(1),
+            "in_bps": int(in_rate.group(1)) if in_rate else 0,
+            "in_pps": int(in_rate.group(2)) if in_rate else 0,
+            "out_bps": int(out_rate.group(1)) if out_rate else 0,
+            "out_pps": int(out_rate.group(2)) if out_rate else 0,
+            "in_bytes": int(in_bytes.group(1)) if in_bytes else 0,
+            "out_bytes": int(out_bytes.group(1)) if out_bytes else 0,
+        })
+    return rows

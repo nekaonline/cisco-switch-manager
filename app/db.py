@@ -231,6 +231,35 @@ CREATE TABLE IF NOT EXISTS port_security_state (
     PRIMARY KEY (device_id, interface)
 );
 
+-- نمونه‌های دوره‌ای نرخ ترافیک هر پورت (برای نمودار پهنای باند)
+CREATE TABLE IF NOT EXISTS interface_traffic (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    interface  TEXT NOT NULL,
+    in_bps     INTEGER DEFAULT 0,
+    out_bps    INTEGER DEFAULT 0,
+    in_bytes   INTEGER DEFAULT 0,
+    out_bytes  INTEGER DEFAULT 0,
+    ts         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_traffic_dev_if ON interface_traffic(device_id, interface, ts DESC);
+
+-- همسایه‌های CDP شناسایی‌شده — مبنای نقشه توپولوژی شبکه
+CREATE TABLE IF NOT EXISTS topology_links (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id          INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    local_interface    TEXT NOT NULL,
+    neighbor_device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+    neighbor_name      TEXT DEFAULT '',
+    neighbor_ip        TEXT DEFAULT '',
+    neighbor_interface TEXT DEFAULT '',
+    neighbor_platform  TEXT DEFAULT '',
+    updated_at         INTEGER NOT NULL,
+    UNIQUE(device_id, local_interface)
+);
+CREATE INDEX IF NOT EXISTS idx_topo_device ON topology_links(device_id);
+CREATE INDEX IF NOT EXISTS idx_topo_neighbor ON topology_links(neighbor_device_id);
+
 -- تنظیمات هر قاعده هشدار (فعال/غیرفعال و آستانه‌ها)
 CREATE TABLE IF NOT EXISTS alert_rules (
     key         TEXT PRIMARY KEY,

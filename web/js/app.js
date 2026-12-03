@@ -11,6 +11,8 @@ const NAV = [
       { id: 'devices', title: 'دستگاه‌ها', icon: 'device' },
       { id: 'live', title: 'وضعیت زنده', icon: 'monitor' },
       { id: 'alerts', title: 'هشدارها', icon: 'bell' },
+      { id: 'topology', title: 'نقشه توپولوژی', icon: 'topology' },
+      { id: 'golden', title: 'پیکربندی طلایی', icon: 'golden' },
     ]
   },
   {
@@ -56,6 +58,8 @@ const PAGE_META = {
   devices: ['دستگاه‌ها', 'مدیریت سوئیچ‌ها و اعتبارنامه‌ها'],
   live: ['وضعیت زنده', 'پورت‌ها، VLANها و همسایه‌ها به‌صورت آنی'],
   alerts: ['هشدارها', 'مانیتورینگ هوشمند و آلارم‌های فنی و امنیتی'],
+  topology: ['نقشه توپولوژی', 'اتصال سوئیچ‌ها به یکدیگر بر اساس اطلاعات CDP'],
+  golden: ['پیکربندی طلایی', 'مقایسه انطباق همه دستگاه‌ها با یک پیکربندی مرجع'],
   scan: ['اسکن امنیتی', 'ارزیابی ریسک و یافته‌های امنیتی'],
   preview: ['پیکربندی تولیدشده', 'خروجی نهایی دستورهای IOS'],
   reports: ['گزارش‌های مدیریتی', 'گزارش‌های آماده چاپ'],
@@ -393,6 +397,8 @@ document.addEventListener('change', async (ev) => {
   }
   if (ev.target.id === 'alertSeverityFilter') { AlertsUI.severity = ev.target.value; await navigate('alerts'); }
   if (ev.target.id === 'alertDeviceFilter') { AlertsUI.deviceId = Number(ev.target.value); await navigate('alerts'); }
+  if (ev.target.id === 'trafficIfaceSelect') { LinkUI.trafficIface = ev.target.value; await navigate('links'); }
+  if (ev.target.id === 'trafficHoursSelect') { LinkUI.trafficHours = Number(ev.target.value); await navigate('links'); }
   const ruleToggle = ev.target.closest('[data-alert-rule-toggle]');
   if (ruleToggle) {
     const key = ruleToggle.getAttribute('data-alert-rule-toggle');
@@ -692,6 +698,28 @@ async function handleAction(action, el, ev) {
       if (r) { toast('تنظیمات قاعده ذخیره شد.', 'ok'); await navigate('settings'); }
       break;
     }
+
+    /* ---------- نقشه توپولوژی و پیکربندی طلایی ---------- */
+    case 'topology-refresh': await navigate('topology'); break;
+    case 'golden-set': {
+      const sel = document.getElementById('goldenDeviceSelect');
+      const device_id = sel && sel.value ? Number(sel.value) : null;
+      const r = await apiTry('/api/golden', { method: 'PUT', body: { device_id } },
+        'در حال ذخیره…');
+      if (r) {
+        toast(device_id ? 'دستگاه طلایی تنظیم شد.' : 'دستگاه طلایی حذف شد.', 'ok');
+        await navigate('golden');
+      }
+      break;
+    }
+    case 'golden-report-refresh': await navigate('golden'); break;
+    case 'telemetry-run-now': {
+      const r = await apiTry('/api/telemetry/run-now', { method: 'POST' },
+        'در حال پایش گروهی…');
+      if (r) { toast(r.summary, 'ok'); await navigate(State.view); }
+      break;
+    }
+    case 'telemetry-sched-save': await saveTelemetrySchedule(); break;
 
     /* ---------- نقش دستگاه، لینک، تاریخچه ---------- */
     case 'role-new': openRoleModal(); break;
@@ -1081,6 +1109,17 @@ async function saveSchedule() {
   };
   const res = await apiTry('/api/settings', { method: 'PUT', body }, 'در حال ذخیره…');
   if (res) { toast('تنظیمات زمان‌بند ذخیره شد.', 'ok'); await navigate('snapshots'); }
+}
+
+async function saveTelemetrySchedule() {
+  if (State.user.role !== 'admin') return;
+  const body = {
+    telemetry_auto_enabled: document.getElementById('telSchedEnabled').checked,
+    telemetry_auto_interval_minutes: Number(document.getElementById('telSchedInterval').value),
+    link_history_days: Number(document.getElementById('telSchedRetention').value),
+  };
+  const res = await apiTry('/api/settings', { method: 'PUT', body }, 'در حال ذخیره…');
+  if (res) { toast('تنظیمات پایش خودکار ذخیره شد.', 'ok'); await navigate('settings'); }
 }
 
 function openBundleImport() {

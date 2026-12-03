@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import alerts
 from . import audit as audit_engine
-from . import auth, backup, db, device as dev, generator, history, parser
+from . import auth, backup, db, device as dev, generator, golden, history, parser
 from . import portroles, reports, scheduler, telemetry
 from . import validators as V
 from .cryptobox import decrypt, encrypt
@@ -1435,6 +1435,122 @@ def api_telemetry_export(device_id: int, request: Request):
         headers={"Content-Disposition": f'attachment; filename="links-{name}.csv"'})
 
 
+@app.get("/api/devices/{device_id}/telemetry/traffic-interfaces")
+def api_traffic_interfaces(device_id: int, request: Request) -> dict[str, Any]:
+    guard(request)
+    get_device(device_id)
+    return {"items": telemetry.traffic_interfaces(device_id)}
+
+
+@app.get("/api/devices/{device_id}/telemetry/traffic")
+def api_traffic_history(device_id: int, request: Request, interface: str,
+                        hours: int = 24) -> dict[str, Any]:
+    guard(request)
+    get_device(device_id)
+    iface = V.interface_name(interface)
+    hours = max(1, min(hours, 24 * 30))
+    since = db.now() - hours * 3600
+    return {"interface": iface, "hours": hours,
+            "points": telemetry.traffic_history(device_id, iface, since)}
+
+
+@app.get("/api/telemetry/schedule")
+def api_telemetry_schedule(request: Request) -> dict[str, Any]:
+    guard(request)
+    return scheduler.telemetry_status()
+
+
+@app.post("/api/telemetry/run-now")
+def api_telemetry_run_now(request: Request) -> dict[str, Any]:
+    """اجرای فوری یک دور پایش تله‌متری (ترافیک و توپولوژی) از همه دستگاه‌ها."""
+    user = guard(request, "operator", csrf=True)
+    result = scheduler.run_telemetry_once()
+    log(user, request, "اجرای دستی پایش گروهی", "", result["summary"])
+    return {"ok": True, **result}
+
+
+# ============================================================ نقشه توپولوژی
+@app.get("/api/topology")
+def api_topology(request: Request) -> dict[str, Any]:
+    guard(request)
+    devices = db.rows_to_list(db.query(
+        "SELECT id, name, host, last_status, risk_score FROM devices "
+        "ORDER BY name COLLATE NOCASE"))
+    links = db.rows_to_list(db.query("SELECT * FROM topology_links"))
+
+    nodes = [{"id": f"dev-{d['id']}", "label": d["name"], "type": "managed",
+             "device_id": d["id"], "status": d["last_status"],
+             "risk_score": d["risk_score"]} for d in devices]
+    by_device_pair: dict[tuple, dict] = {}
+    external_nodes: dict[str, dict[str, Any]] = {}
+    edges = []
+    for link in links:
+        if link["neighbor_device_id"]:
+            pair = tuple(sorted([link["device_id"], link["neighbor_device_id"]]))
+            edge = by_device_pair.setdefault(pair, {
+                "source": f"dev-{pair[0]}", "target": f"dev-{pair[1]}",
+                "source_if": "", "target_if": ""})
+            if link["device_id"] == pair[0]:
+                edge["source_if"] = link["local_interface"]
+            else:
+                edge["target_if"] = link["local_interface"]
+        else:
+            ext_key = link["neighbor_ip"] or link["neighbor_name"]
+            if not ext_key:
+                continue
+            node_id = f"ext-{ext_key}"
+            if node_id not in external_nodes:
+                external_nodes[node_id] = {
+                    "id": node_id, "label": link["neighbor_name"] or link["neighbor_ip"],
+                    "type": "external", "platform": link["neighbor_platform"]}
+            edges.append({"source": f"dev-{link['device_id']}", "target": node_id,
+                          "source_if": link["local_interface"],
+                          "target_if": link["neighbor_interface"]})
+    edges.extend(by_device_pair.values())
+    nodes.extend(external_nodes.values())
+    return {"nodes": nodes, "edges": edges}
+
+
+# ====================================================== پیکربندی طلایی
+@app.get("/api/golden")
+def api_golden_get(request: Request) -> dict[str, Any]:
+    guard(request)
+    gid = golden.get_golden_device_id()
+    device = None
+    if gid:
+        row = db.query_one("SELECT id, name FROM devices WHERE id=?", (gid,))
+        device = dict(row) if row else None
+        if not device:
+            gid = None  # دستگاه مرجع حذف شده؛ دیگر معتبر نیست
+    return {"golden_device_id": gid, "golden_device": device}
+
+
+@app.put("/api/golden")
+async def api_golden_set(request: Request) -> dict[str, Any]:
+    user = guard(request, "admin", csrf=True)
+    data = await body_json(request)
+    raw_id = data.get("device_id")
+    device_id = V.integer(raw_id, "دستگاه طلایی", 1, 10**9) if raw_id else None
+    if device_id:
+        get_device(device_id)
+    golden.set_golden_device(device_id, user["username"])
+    log(user, request, "تنظیم پیکربندی طلایی",
+        str(device_id) if device_id else "حذف", "")
+    return {"ok": True}
+
+
+@app.get("/api/golden/report")
+def api_golden_report(request: Request) -> dict[str, Any]:
+    guard(request)
+    gid = golden.get_golden_device_id()
+    if not gid:
+        raise HTTPException(status_code=400, detail="ابتدا یک دستگاه طلایی انتخاب کنید.")
+    get_device(gid)
+    devices = db.rows_to_list(
+        db.query("SELECT id, name FROM devices ORDER BY name COLLATE NOCASE"))
+    return golden.fleet_report(devices, gid, load_intent)
+
+
 # ============================================= تاریخچه ویرایش پیکربندی
 @app.get("/api/devices/{device_id}/history")
 def api_intent_history(device_id: int, request: Request,
@@ -1559,6 +1675,9 @@ SETTING_KEYS = {
     # مانیتورینگ هوشمند و هشدار
     "alerts_enabled": True,
     "alert_eval_interval": 120,
+    # پایش خودکار ترافیک پورت و توپولوژی
+    "telemetry_auto_enabled": False,
+    "telemetry_auto_interval_minutes": 15,
 }
 
 

@@ -473,6 +473,74 @@ Views.live = async () => {
     </div>`;
 };
 
+/* ============================ نقشه توپولوژی ============================ */
+Views.topology = async () => {
+  const data = await apiTry('/api/topology', {}, null);
+  if (!data) return '<div class="empty">بارگذاری نقشه توپولوژی ناموفق بود.</div>';
+  const nodes = data.nodes || [];
+  const edges = data.edges || [];
+
+  const legend = `<div class="row" style="gap:18px;margin-bottom:14px;flex-wrap:wrap">
+    ${[['#22c55e', 'آنلاین'], ['#ef4444', 'در دسترس نیست'], ['#64748b', 'نامشخص'],
+      ['#a855f7', 'خارج از سامانه']].map(([c, t]) => `<div>
+      <span style="display:inline-block;width:10px;height:10px;border-radius:50%;
+        background:${c};margin-left:6px"></span>${esc(t)}</div>`).join('')}
+  </div>`;
+
+  const head = `<div class="card"><div class="card-h"><h2>نقشه توپولوژی شبکه</h2>
+    <div class="d">بر اساس اطلاعات CDP جمع‌آوری‌شده هنگام پایش هر دستگاه؛ برای
+      به‌روزرسانی، از صفحه «سابقه لینک و کاربران» یا تنظیمات، پایش را اجرا کنید.</div>
+    <span class="sp"></span>
+    <button class="btn sm ghost" data-act="topology-refresh">↻ بازخوانی</button></div>`;
+
+  if (!nodes.length) {
+    return head + '<div class="empty">هنوز دستگاهی ثبت نشده است.</div></div>';
+  }
+
+  const W = 900, H = 560, R = Math.min(W, H) / 2 - 90;
+  const cx = W / 2, cy = H / 2;
+  const pos = {};
+  nodes.forEach((node, i) => {
+    const angle = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
+    pos[node.id] = { x: cx + R * Math.cos(angle), y: cy + R * Math.sin(angle) };
+  });
+
+  const statusColor = (s) => ({ online: '#22c55e', unreachable: '#ef4444' }[s] || '#64748b');
+  const shortLabel = (t, max = 16) => {
+    t = t || '';
+    return t.length > max ? t.slice(0, max - 1) + '…' : t;
+  };
+
+  const edgeLines = edges.map((e) => {
+    const a = pos[e.source], b = pos[e.target];
+    if (!a || !b) return '';
+    const label = [e.source_if, e.target_if].filter(Boolean).map((x) => shortName(x)).join(' ↔ ');
+    return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"
+      stroke="var(--line)" stroke-width="2">${label ? `<title>${esc(label)}</title>` : ''}</line>`;
+  }).join('');
+
+  const nodeShapes = nodes.map((node) => {
+    const p = pos[node.id];
+    const managed = node.type === 'managed';
+    const color = managed ? statusColor(node.status) : '#a855f7';
+    const radius = managed ? 20 : 14;
+    return `<g ${managed ? `data-act="device-open" data-id="${node.device_id}" style="cursor:pointer"` : ''}>
+      <title>${esc(node.label)}${managed ? '' : ' (خارج از سامانه — ' + esc(node.platform || '') + ')'}</title>
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${radius}" fill="${color}"
+        stroke="#fff" stroke-width="2" ${managed ? '' : 'stroke-dasharray="3,2"'}/>
+      <text x="${p.x.toFixed(1)}" y="${(p.y + radius + 16).toFixed(1)}" text-anchor="middle"
+        font-size="11" fill="var(--text)">${esc(shortLabel(node.label))}</text>
+    </g>`;
+  }).join('');
+
+  return head + legend
+    + (edges.length === 0 ? `<div class="alert info"><span class="ic">ℹ️</span><div>
+        هنوز هیچ لینکی بین دستگاه‌ها شناسایی نشده؛ از هر دستگاه «پایش اکنون» بگیرید
+        تا اطلاعات CDP ثبت شود.</div></div>` : '')
+    + `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:560px">${edgeLines}${nodeShapes}</svg>
+  </div>`;
+};
+
 /* ============================ هشدارها ============================ */
 const AlertsUI = { tab: 'active', severity: '', deviceId: 0 };
 
@@ -562,13 +630,28 @@ function alertCard(a) {
 }
 
 /* ==================== سابقه لینک و دستگاه‌های متصل ==================== */
-const LinkUI = { tab: 'summary', iface: '', search: '' };
+const LinkUI = { tab: 'summary', iface: '', search: '', trafficIface: '', trafficHours: 24 };
 
 Views.links = async () => {
   if (!State.deviceId) return noDevice();
   const data = await apiTry(`/api/devices/${State.deviceId}/telemetry`, {}, null);
   if (!data) return '<div class="empty">بارگذاری سابقه لینک‌ها ناموفق بود.</div>';
   const dev = State.devices.find((d) => d.id === State.deviceId) || {};
+
+  let trafficIfaces = [];
+  let trafficPoints = [];
+  if (LinkUI.tab === 'traffic') {
+    const ifaceData = await apiTry(
+      `/api/devices/${State.deviceId}/telemetry/traffic-interfaces`, {}, null);
+    trafficIfaces = (ifaceData && ifaceData.items) || [];
+    if (!LinkUI.trafficIface && trafficIfaces.length) LinkUI.trafficIface = trafficIfaces[0];
+    if (LinkUI.trafficIface && trafficIfaces.includes(LinkUI.trafficIface)) {
+      const series = await apiTry(
+        `/api/devices/${State.deviceId}/telemetry/traffic?interface=${
+          encodeURIComponent(LinkUI.trafficIface)}&hours=${LinkUI.trafficHours}`, {}, null);
+      trafficPoints = (series && series.points) || [];
+    }
+  }
   const q = LinkUI.search.toLowerCase();
   const match = (o) => !q || Object.values(o).some((v) =>
     String(v == null ? '' : v).toLowerCase().includes(q));
@@ -631,6 +714,7 @@ Views.links = async () => {
     ['summary', `وضعیت پورت‌ها (${fa(summary.length)})`],
     ['events', `سابقه تغییر لینک (${fa(events.length)})`],
     ['endpoints', `دستگاه‌های شناسایی‌شده (${fa(endpoints.length)})`],
+    ['traffic', 'ترافیک پورت‌ها'],
   ].map(([k, t]) => `<button class="${LinkUI.tab === k ? 'active' : ''}"
       data-link-tab="${k}">${esc(t)}</button>`).join('');
 
@@ -663,8 +747,19 @@ Views.links = async () => {
       <span class="sp" style="margin-right:auto"></span>
       ${LinkUI.iface ? `<span class="badge accent">فیلتر: ${esc(shortName(LinkUI.iface))}</span>
         <button class="btn sm ghost" data-act="link-filter" data-iface="">حذف فیلتر</button>` : ''}
-      <input type="search" id="linkSearch" placeholder="جست‌وجو در MAC، IP، نام…"
-        value="${attr(LinkUI.search)}" style="max-width:240px">
+      ${LinkUI.tab === 'traffic' ? `
+        <select id="trafficIfaceSelect" style="max-width:220px">
+          ${trafficIfaces.length ? trafficIfaces.map((i) => `<option value="${attr(i)}"
+            ${i === LinkUI.trafficIface ? 'selected' : ''}>${esc(shortName(i))}</option>`).join('')
+          : '<option value="">داده‌ای موجود نیست</option>'}
+        </select>
+        <select id="trafficHoursSelect" style="max-width:140px">
+          ${[[6, '۶ ساعت اخیر'], [24, '۲۴ ساعت اخیر'], [168, '۷ روز اخیر'], [720, '۳۰ روز اخیر']]
+            .map(([v, t]) => `<option value="${v}" ${v === LinkUI.trafficHours ? 'selected' : ''}>
+              ${esc(t)}</option>`).join('')}
+        </select>`
+      : `<input type="search" id="linkSearch" placeholder="جست‌وجو در MAC، IP، نام…"
+        value="${attr(LinkUI.search)}" style="max-width:240px">`}
     </div>
     ${LinkUI.tab === 'summary' ? `<div class="tbl-wrap" style="max-height:620px">
       <table class="tbl"><thead><tr>
@@ -689,8 +784,57 @@ Views.links = async () => {
       </tr></thead><tbody>${epRows
       || '<tr><td colspan="10" class="empty">دستگاهی شناسایی نشده است</td></tr>'}
       </tbody></table></div>` : ''}
+    ${LinkUI.tab === 'traffic' ? (
+    trafficIfaces.length === 0
+      ? `<div class="empty">هنوز نمونه ترافیکی ثبت نشده است. «پایش اکنون» را بزنید یا
+          پایش خودکار را از تنظیمات فعال کنید.</div>`
+      : trafficChart(trafficPoints)) : ''}
   </div>`;
 };
+
+/** نمودار خطی نرخ ورودی/خروجی یک پورت بر اساس نمونه‌های ذخیره‌شده. */
+function trafficChart(points) {
+  if (!points.length) {
+    return '<div class="empty">برای این پورت و بازه زمانی، نمونه‌ای ثبت نشده است.</div>';
+  }
+  const w = 760, h = 220, pad = 34;
+  const maxBps = Math.max(1, ...points.map((p) => Math.max(p.in_bps || 0, p.out_bps || 0)));
+  const xs = points.map((_, i) => pad + (i * (w - 2 * pad)) / Math.max(1, points.length - 1));
+  const yOf = (v) => h - pad - ((v || 0) / maxBps) * (h - 2 * pad);
+  const lineOf = (key) => points.map((p, i) =>
+    `${i ? 'L' : 'M'}${xs[i].toFixed(1)},${yOf(p[key]).toFixed(1)}`).join(' ');
+  const last = points[points.length - 1];
+  return `
+    <div class="row mb" style="gap:22px">
+      <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;
+        background:#4ade80;margin-left:6px"></span>ورودی — ${esc(formatBps(last.in_bps))}</div>
+      <div><span style="display:inline-block;width:10px;height:10px;border-radius:50%;
+        background:#7aa2ff;margin-left:6px"></span>خروجی — ${esc(formatBps(last.out_bps))}</div>
+      <span class="sp"></span>
+      <div class="fs-s txt-3">حداکثر نمونه: ${esc(formatBps(maxBps))}</div>
+    </div>
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:260px" dir="ltr">
+      <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}"
+        stroke="var(--line)" stroke-width="1"/>
+      <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h - pad}" stroke="var(--line)" stroke-width="1"/>
+      <path d="${lineOf('in_bps')}" fill="none" stroke="#4ade80" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="${lineOf('out_bps')}" fill="none" stroke="#7aa2ff" stroke-width="2.2" stroke-linejoin="round"/>
+      <text x="${pad}" y="${pad - 10}" fill="var(--text-3)" font-size="11">${esc(formatBps(maxBps))}</text>
+      <text x="${pad}" y="${h - pad + 16}" fill="var(--text-3)" font-size="11">۰</text>
+    </svg>
+    <div class="row" style="justify-content:space-between" dir="ltr">
+      <span class="fs-s txt-3">${esc(dateFa(points[0].ts))}</span>
+      <span class="fs-s txt-3">${esc(dateFa(points[points.length - 1].ts))}</span>
+    </div>`;
+}
+
+function formatBps(n) {
+  n = n || 0;
+  if (n >= 1e9) return fa((n / 1e9).toFixed(2)) + ' Gbps';
+  if (n >= 1e6) return fa((n / 1e6).toFixed(2)) + ' Mbps';
+  if (n >= 1e3) return fa((n / 1e3).toFixed(1)) + ' Kbps';
+  return fa(n) + ' bps';
+}
 
 /* ==================== تاریخچه ویرایش پیکربندی ==================== */
 Views.history = async () => {
@@ -994,7 +1138,12 @@ Views.users = async () => {
 };
 
 Views.settings = async () => {
-  const s = await apiTry('/api/settings', {}, null) || {};
+  const [s, telemetrySched] = await Promise.all([
+    apiTry('/api/settings', {}, null),
+    apiTry('/api/telemetry/schedule', {}, null),
+  ]);
+  const settings = s || {};
+  const tsched = telemetrySched || { enabled: false, interval_minutes: 15 };
   const isAdmin = State.user.role === 'admin';
   return `<div class="card"><div class="card-h"><h2>تنظیمات سامانه</h2>
     ${isAdmin ? '<span class="sp"></span><button class="btn sm primary" data-act="settings-save">💾 ذخیره</button>' : ''}
@@ -1003,18 +1152,49 @@ Views.settings = async () => {
     ${F.grid(2,
       F.select('', 'بسته امنیتی پیش‌فرض', [
         { v: 'baseline', t: 'پایه' }, { v: 'hardened', t: 'سخت‌شده' }, { v: 'zero-trust', t: 'اعتماد صفر' }],
-        { value: s.default_package || 'hardened', disabled: !isAdmin }),
+        { value: settings.default_package || 'hardened', disabled: !isAdmin }),
       F.num('', 'مدت پیش‌فرض شبکه ایمن (دقیقه)', {
-        value: s.default_safety_minutes || 5, min: 0, max: 60, disabled: !isAdmin }),
+        value: settings.default_safety_minutes || 5, min: 0, max: 60, disabled: !isAdmin }),
       F.toggle('', 'اجبار شبکه ایمن هنگام اعمال', {
-        value: !!s.require_safety_reload, disabled: !isAdmin }),
+        value: !!settings.require_safety_reload, disabled: !isAdmin }),
       F.toggle('', 'اسکن خودکار پس از هر اعمال', {
-        value: s.auto_scan_after_apply !== false, disabled: !isAdmin }),
+        value: settings.auto_scan_after_apply !== false, disabled: !isAdmin }),
       F.num('', 'تعداد نسخه‌های نگه‌داری‌شده', {
-        value: s.snapshot_retention || 50, min: 5, max: 1000, disabled: !isAdmin }))}
+        value: settings.snapshot_retention || 50, min: 5, max: 1000, disabled: !isAdmin }))}
   </div>
   ${await renderRoleManager()}
   ${await renderAlertRulesManager()}
+  <div class="card"><div class="card-h"><h2>پایش خودکار ترافیک پورت و توپولوژی</h2>
+    <div class="d">در صورت فعال بودن، سامانه هر چند دقیقه یک‌بار با SSH به دستگاه‌های
+      دارای اعتبارنامه وصل می‌شود تا نرخ ترافیک پورت‌ها و همسایه‌های CDP را
+      به‌روزرسانی کند؛ داده‌های آن پایه نمودار پهنای باند و نقشه توپولوژی است.</div>
+    <span class="sp"></span>
+    <button class="btn sm" data-act="telemetry-run-now">▶ اجرای فوری برای همه دستگاه‌ها</button></div>
+    <div class="grid g3">
+      <div class="field"><label class="switch">
+        <input type="checkbox" id="telSchedEnabled" ${tsched.enabled ? 'checked' : ''}
+          ${isAdmin ? '' : 'disabled'}>
+        <span class="track"></span><span class="lbl">فعال‌سازی پایش خودکار
+          <small>پیش‌فرض خاموش است</small></span></label></div>
+      <div class="field"><label>بازه پایش</label>
+        <select id="telSchedInterval" ${isAdmin ? '' : 'disabled'}>
+          ${[5, 10, 15, 30, 60, 120].map((m) => `<option value="${m}"
+            ${Number(tsched.interval_minutes) === m ? 'selected' : ''}>هر ${fa(m)} دقیقه</option>`).join('')}
+        </select></div>
+      <div class="field"><label>نگه‌داری سابقه لینک و ترافیک (روز)</label>
+        <input type="number" id="telSchedRetention" min="7" max="3650"
+          value="${attr(settings.link_history_days || 180)}" ${isAdmin ? '' : 'disabled'}>
+        <div class="help">سابقه ترافیک حداکثر ۳۰ روز نگه‌داری می‌شود؛ این عدد فقط برای
+          سابقه بالا/پایین شدن پورت اعمال می‌شود.</div></div>
+    </div>
+    ${isAdmin ? `<div class="row">
+      <button class="btn primary" data-act="telemetry-sched-save">💾 ذخیره تنظیمات پایش</button>
+      <span class="fs-s txt-3">
+        ${tsched.last_run ? `آخرین اجرا: ${timeAgo(tsched.last_run)} — ${esc(tsched.last_result || '')}`
+      : 'تاکنون اجرا نشده است'}
+      </span>
+    </div>` : ''}
+  </div>
   <div class="card"><div class="card-h"><h2>حساب کاربری من</h2>
     <div class="d">${esc(State.user.full_name || State.user.username)} — نقش:
       ${esc({ admin: 'مدیر', operator: 'اپراتور', viewer: 'بیننده' }[State.user.role])}</div></div>
@@ -1135,6 +1315,75 @@ function alertRuleRow(r, isAdmin) {
     </div>
   </div>`;
 }
+
+/* ============================ پیکربندی طلایی ============================ */
+Views.golden = async () => {
+  const isAdmin = State.user.role === 'admin';
+  const current = await apiTry('/api/golden', {}, null);
+  const goldenId = current && current.golden_device_id;
+
+  const deviceOptions = ['<option value="">— انتخاب نشده —</option>'].concat(
+    State.devices.map((d) => `<option value="${d.id}" ${goldenId === d.id ? 'selected' : ''}>
+      ${esc(d.name)}</option>`)).join('');
+
+  const picker = `<div class="card"><div class="card-h"><h2>انتخاب دستگاه طلایی</h2>
+    <div class="d">یکی از دستگاه‌ها به‌عنوان مرجع انتخاب می‌شود؛ بخش‌های سیاستی سایر
+      دستگاه‌ها (سخت‌سازی، AAA، DHCP Snooping، STP، لاگ و پایش) با آن مقایسه می‌شود.
+      تنظیمات مختص هر دستگاه مثل VLAN، نام میزبان و آدرس پورت در مقایسه دخیل نیست.</div></div>
+    <div class="row" style="gap:10px">
+      <select id="goldenDeviceSelect" style="max-width:280px" ${isAdmin ? '' : 'disabled'}>
+        ${deviceOptions}</select>
+      ${isAdmin ? '<button class="btn sm primary" data-act="golden-set">💾 ذخیره</button>' : ''}
+    </div>
+    ${!isAdmin ? `<div class="alert info mt"><span class="ic">ℹ️</span><div>
+      تنها مدیران می‌توانند دستگاه طلایی را تغییر دهند.</div></div>` : ''}
+  </div>`;
+
+  if (!goldenId) {
+    return picker + `<div class="card"><div class="empty">
+      ابتدا یک دستگاه طلایی انتخاب کنید تا گزارش انطباق ناوگان ساخته شود.</div></div>`;
+  }
+
+  const report = await apiTry('/api/golden/report', {}, null);
+  if (!report) {
+    return picker + '<div class="card"><div class="empty">بارگذاری گزارش ناموفق بود.</div></div>';
+  }
+
+  const items = report.items || [];
+  const kpis = `<div class="grid g3 mb">
+    <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">✓</div>
+      <div><div class="v">${fa(report.compliant)}</div><div class="l">منطبق با پیکربندی طلایی</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(239,68,68,.16);color:#f87171">⚠</div>
+      <div><div class="v">${fa(report.non_compliant)}</div><div class="l">دارای انحراف</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#7aa2ff">🖧</div>
+      <div><div class="v">${fa(report.total)}</div><div class="l">کل دستگاه‌های بررسی‌شده</div></div></div>
+  </div>`;
+
+  const rows = items.map((item) => {
+    const diffRows = (item.diffs || []).map((d) => `<tr>
+      <td class="mono fs-s">${esc(d.path)}</td>
+      <td class="fs-s">${esc(d.before)}</td>
+      <td class="fs-s">${esc(d.after)}</td></tr>`).join('');
+    return `<div class="list-item" style="align-items:flex-start">
+      <span class="badge ${item.compliant ? 'ok' : 'danger'}" style="min-width:76px;text-align:center">
+        ${item.compliant ? 'منطبق' : fa(item.diff_count) + ' مورد'}</span>
+      <div style="flex:1">
+        <div class="ttl">${esc(item.device_name)}</div>
+        ${(item.diffs || []).length ? `<div class="tbl-wrap mt-s"><table class="tbl"><thead><tr>
+          <th>مسیر تنظیم</th><th>پیکربندی طلایی</th><th>این دستگاه</th></tr></thead>
+          <tbody>${diffRows}</tbody></table></div>` : '<div class="sub">بدون انحراف</div>'}
+      </div>
+      <button class="btn sm ghost" data-act="device-open" data-id="${item.device_id}">باز کردن</button>
+    </div>`;
+  }).join('');
+
+  return picker + kpis + `<div class="card"><div class="card-h"><h2>گزارش انطباق ناوگان</h2>
+    <div class="d">مرجع: ${esc((current.golden_device || {}).name || '')}</div>
+    <span class="sp"></span>
+    <button class="btn sm ghost" data-act="golden-report-refresh">↻ بازخوانی</button></div>
+    ${rows || '<div class="empty">دستگاه دیگری برای مقایسه ثبت نشده است.</div>'}
+  </div>`;
+};
 
 function noDevice() {
   return `<div class="card"><div class="empty">

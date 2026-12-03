@@ -191,6 +191,7 @@ SHOW_COMMANDS = {
     "arp": "show ip arp",
     "cdp": "show cdp neighbors detail",
     "port_security": "show port-security",
+    "interfaces": "show interfaces",
 }
 
 
@@ -259,10 +260,13 @@ def ingest(device_id: int, outputs: dict[str, str],
             (device_id, iface, state, since, last_up, last_down, now, device_count))
 
     psec_count = _ingest_port_security(device_id, outputs.get("port_security", ""))
+    traffic_count = _ingest_interface_traffic(device_id, outputs.get("interfaces", ""))
+    topology_count = _ingest_topology(device_id, outputs.get("cdp", ""))
 
     return {"ports": len(rows), "events": events, "endpoints": seen_now,
             "up": sum(1 for r in rows if r["status"] == "connected"),
-            "port_security_rows": psec_count}
+            "port_security_rows": psec_count, "traffic_rows": traffic_count,
+            "topology_links": topology_count}
 
 
 def _ingest_port_security(device_id: int, raw: str) -> int:
@@ -285,6 +289,87 @@ def _ingest_port_security(device_id: int, raw: str) -> int:
             (device_id, iface, row["max"], row["current"], row["violations"],
              row["action"], now))
     return len(rows)
+
+
+def _ingest_interface_traffic(device_id: int, raw: str) -> int:
+    """ثبت یک نمونه از نرخ ترافیک هر پورت — مبنای نمودار پهنای باند."""
+    if not raw:
+        return 0
+    rows = dev.parse_interface_traffic(raw)
+    now = db.now()
+    for row in rows:
+        iface = V.expand_interface_abbrev(row["port"])
+        db.execute(
+            "INSERT INTO interface_traffic(device_id, interface, in_bps, out_bps, "
+            "in_bytes, out_bytes, ts) VALUES(?,?,?,?,?,?,?)",
+            (device_id, iface, row["in_bps"], row["out_bps"],
+             row["in_bytes"], row["out_bytes"], now))
+    return len(rows)
+
+
+def traffic_interfaces(device_id: int) -> list[str]:
+    """فهرست پورت‌هایی که دست‌کم یک نمونه ترافیک ثبت‌شده دارند."""
+    rows = db.query(
+        "SELECT DISTINCT interface FROM interface_traffic WHERE device_id=? "
+        "ORDER BY interface", (device_id,))
+    return [r["interface"] for r in rows]
+
+
+def traffic_history(device_id: int, interface: str, since: int,
+                    limit: int = 500) -> list[dict[str, Any]]:
+    rows = db.query(
+        "SELECT ts, in_bps, out_bps, in_bytes, out_bytes FROM interface_traffic "
+        "WHERE device_id=? AND interface=? AND ts >= ? ORDER BY ts ASC LIMIT ?",
+        (device_id, interface, since, limit))
+    return db.rows_to_list(rows)
+
+
+def prune_traffic(days: int = 14) -> int:
+    cutoff = db.now() - days * 86400
+    before = db.query_one("SELECT COUNT(*) c FROM interface_traffic WHERE ts < ?",
+                          (cutoff,))
+    db.execute("DELETE FROM interface_traffic WHERE ts < ?", (cutoff,))
+    return before["c"] if before else 0
+
+
+def _match_registered_device(ip: str, hostname: str) -> int | None:
+    """تطبیق همسایه CDP با یکی از دستگاه‌های ثبت‌شده (بر اساس آدرس یا نام)."""
+    if ip:
+        row = db.query_one("SELECT id FROM devices WHERE host=? ORDER BY id LIMIT 1", (ip,))
+        if row:
+            return row["id"]
+    if hostname:
+        short = hostname.split(".")[0]
+        row = db.query_one(
+            "SELECT id FROM devices WHERE name=? COLLATE NOCASE ORDER BY id LIMIT 1", (short,))
+        if row:
+            return row["id"]
+    return None
+
+
+def _ingest_topology(device_id: int, raw: str) -> int:
+    """ذخیره همسایه‌های CDP این دستگاه — مبنای نقشه توپولوژی شبکه."""
+    if not raw:
+        return 0
+    from .device import parse_cdp_neighbors
+
+    neighbors = parse_cdp_neighbors(raw)
+    now = db.now()
+    db.execute("DELETE FROM topology_links WHERE device_id=?", (device_id,))
+    count = 0
+    for n in neighbors:
+        local_iface = V.expand_interface_abbrev(n.get("local_port", ""))
+        if not local_iface:
+            continue
+        neighbor_id = _match_registered_device(n.get("ip", ""), n.get("device", ""))
+        db.execute(
+            "INSERT INTO topology_links(device_id, local_interface, neighbor_device_id, "
+            "neighbor_name, neighbor_ip, neighbor_interface, neighbor_platform, "
+            "updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (device_id, local_iface, neighbor_id, n.get("device", ""), n.get("ip", ""),
+             V.expand_interface_abbrev(n.get("remote_port", "")), n.get("platform", ""), now))
+        count += 1
+    return count
 
 
 def _upsert_endpoint(device_id: int, iface: str, info: dict[str, Any],

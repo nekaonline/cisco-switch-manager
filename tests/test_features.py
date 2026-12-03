@@ -327,6 +327,165 @@ class TestTelemetry(unittest.TestCase):
         self.assertEqual(rows["GigabitEthernet1/0/1"]["ip"], "10.10.10.51")
 
 
+# ======================================================= ترافیک پورت
+TRAFFIC_OUT = (
+    "GigabitEthernet1/0/1 is up, line protocol is up (connected)\n"
+    "  5 minute input rate 5000 bits/sec, 6 packets/sec\n"
+    "  5 minute output rate 7000 bits/sec, 8 packets/sec\n"
+    "     1000 packets input, 100000 bytes\n"
+    "     2000 packets output, 200000 bytes\n"
+)
+
+
+class TestInterfaceTraffic(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init_db()
+        db.execute("INSERT INTO devices(name, host, port, username, created_at, "
+                   "updated_at) VALUES(?,?,?,?,?,?)",
+                   ("TrafficDev", "10.0.0.11", 22, "n", db.now(), db.now()))
+        cls.device_id = db.query_one(
+            "SELECT id FROM devices WHERE name='TrafficDev'")["id"]
+
+    def setUp(self):
+        db.execute("DELETE FROM interface_traffic WHERE device_id=?", (self.device_id,))
+
+    def test_ingest_stores_a_sample(self):
+        count = telemetry._ingest_interface_traffic(self.device_id, TRAFFIC_OUT)
+        self.assertEqual(count, 1)
+        rows = telemetry.traffic_history(self.device_id, "GigabitEthernet1/0/1", 0)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["in_bps"], 5000)
+        self.assertEqual(rows[0]["out_bps"], 7000)
+
+    def test_multiple_ingests_accumulate_history(self):
+        telemetry._ingest_interface_traffic(self.device_id, TRAFFIC_OUT)
+        telemetry._ingest_interface_traffic(self.device_id, TRAFFIC_OUT)
+        rows = telemetry.traffic_history(self.device_id, "GigabitEthernet1/0/1", 0)
+        self.assertEqual(len(rows), 2)
+
+    def test_empty_output_stores_nothing(self):
+        self.assertEqual(telemetry._ingest_interface_traffic(self.device_id, ""), 0)
+
+    def test_traffic_interfaces_lists_distinct_ports(self):
+        telemetry._ingest_interface_traffic(self.device_id, TRAFFIC_OUT)
+        self.assertIn("GigabitEthernet1/0/1", telemetry.traffic_interfaces(self.device_id))
+
+    def test_history_filters_by_since_timestamp(self):
+        telemetry._ingest_interface_traffic(self.device_id, TRAFFIC_OUT)
+        future = db.now() + 1000
+        rows = telemetry.traffic_history(self.device_id, "GigabitEthernet1/0/1", future)
+        self.assertEqual(rows, [])
+
+    def test_prune_removes_old_samples(self):
+        old_ts = db.now() - 20 * 86400
+        db.execute("INSERT INTO interface_traffic(device_id, interface, in_bps, out_bps, "
+                   "in_bytes, out_bytes, ts) VALUES(?,?,?,?,?,?,?)",
+                   (self.device_id, "Gi1/0/1", 1, 1, 1, 1, old_ts))
+        telemetry._ingest_interface_traffic(self.device_id, TRAFFIC_OUT)
+        removed = telemetry.prune_traffic(14)
+        self.assertEqual(removed, 1)
+        remaining = telemetry.traffic_history(self.device_id, "GigabitEthernet1/0/1", 0)
+        self.assertEqual(len(remaining), 1)
+
+    def test_full_ingest_pipeline_records_traffic(self):
+        result = telemetry.ingest(self.device_id, {"status": "", "interfaces": TRAFFIC_OUT})
+        self.assertEqual(result["traffic_rows"], 1)
+
+
+# ==================================================== نقشه توپولوژی
+CDP_TOPOLOGY_OUT = """-------------------------
+Device ID: CoreSwitch.corp.local
+Entry address(es):
+  IP address: 10.77.88.1
+Platform: cisco WS-C3850,  Capabilities: Switch
+Interface: GigabitEthernet1/0/24,  Port ID (outgoing port): GigabitEthernet1/0/1
+-------------------------
+Device ID: UNKNOWN-PRINTER
+Entry address(es):
+  IP address: 10.77.88.99
+Platform: HP LaserJet,  Capabilities: Host
+Interface: GigabitEthernet1/0/5,  Port ID (outgoing port): eth0
+"""
+
+
+class TestTopology(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init_db()
+
+    # آدرس‌های اختصاصی این فایل آزمون — نباید با سایر فایل‌های آزمون (مثل
+    # test_alerts.py که 10.0.0.1 را به‌عنوان آدرس عمومی آزمایشی استفاده
+    # می‌کند) تداخل کند، چون پایگاه‌داده بین همه فایل‌های آزمون مشترک است.
+    LEAF_HOST = "10.77.88.2"
+    CORE_HOST = "10.77.88.1"
+
+    def setUp(self):
+        db.execute("DELETE FROM topology_links")
+        db.execute("DELETE FROM devices WHERE name IN ('TopoLeaf', 'TopoCore', 'ByName')")
+        db.execute("INSERT INTO devices(name, host, port, username, created_at, "
+                   "updated_at) VALUES(?,?,?,?,?,?)",
+                   ("TopoLeaf", self.LEAF_HOST, 22, "n", db.now(), db.now()))
+        self.leaf_id = db.query_one(
+            "SELECT id FROM devices WHERE name='TopoLeaf'")["id"]
+        db.execute("INSERT INTO devices(name, host, port, username, created_at, "
+                   "updated_at) VALUES(?,?,?,?,?,?)",
+                   ("TopoCore", self.CORE_HOST, 22, "n", db.now(), db.now()))
+        self.core_id = db.query_one(
+            "SELECT id FROM devices WHERE name='TopoCore'")["id"]
+
+    def test_ingest_creates_links(self):
+        count = telemetry._ingest_topology(self.leaf_id, CDP_TOPOLOGY_OUT)
+        self.assertEqual(count, 2)
+
+    def test_matches_registered_device_by_ip(self):
+        telemetry._ingest_topology(self.leaf_id, CDP_TOPOLOGY_OUT)
+        row = db.query_one(
+            "SELECT * FROM topology_links WHERE device_id=? AND local_interface=?",
+            (self.leaf_id, "GigabitEthernet1/0/24"))
+        self.assertEqual(row["neighbor_device_id"], self.core_id)
+        self.assertEqual(row["neighbor_interface"], "GigabitEthernet1/0/1")
+
+    def test_unregistered_neighbor_has_no_device_match(self):
+        telemetry._ingest_topology(self.leaf_id, CDP_TOPOLOGY_OUT)
+        row = db.query_one(
+            "SELECT * FROM topology_links WHERE device_id=? AND local_interface=?",
+            (self.leaf_id, "GigabitEthernet1/0/5"))
+        self.assertIsNone(row["neighbor_device_id"])
+        self.assertEqual(row["neighbor_name"], "UNKNOWN-PRINTER")
+
+    def test_reingest_replaces_old_links(self):
+        telemetry._ingest_topology(self.leaf_id, CDP_TOPOLOGY_OUT)
+        telemetry._ingest_topology(self.leaf_id, "")
+        rows = db.query("SELECT * FROM topology_links WHERE device_id=?", (self.leaf_id,))
+        self.assertEqual(len(rows), 2, "خروجی خالی نباید لینک‌های قبلی را پاک کند")
+
+    def test_empty_output_does_not_wipe_existing_links(self):
+        telemetry._ingest_topology(self.leaf_id, CDP_TOPOLOGY_OUT)
+        before = len(db.query("SELECT 1 FROM topology_links WHERE device_id=?",
+                              (self.leaf_id,)))
+        telemetry._ingest_topology(self.leaf_id, "")
+        after = len(db.query("SELECT 1 FROM topology_links WHERE device_id=?",
+                             (self.leaf_id,)))
+        self.assertEqual(before, after)
+
+    def test_match_by_hostname_short_name(self):
+        db.execute("DELETE FROM devices WHERE name='ByName'")
+        db.execute("INSERT INTO devices(name, host, port, username, created_at, "
+                   "updated_at) VALUES(?,?,?,?,?,?)",
+                   ("ByName", "", 22, "n", db.now(), db.now()))
+        by_name_id = db.query_one("SELECT id FROM devices WHERE name='ByName'")["id"]
+        cdp = """-------------------------
+Device ID: ByName.corp.local
+Interface: GigabitEthernet1/0/1,  Port ID (outgoing port): GigabitEthernet1/0/2
+"""
+        telemetry._ingest_topology(self.leaf_id, cdp)
+        row = db.query_one(
+            "SELECT * FROM topology_links WHERE device_id=? AND local_interface=?",
+            (self.leaf_id, "GigabitEthernet1/0/1"))
+        self.assertEqual(row["neighbor_device_id"], by_name_id)
+
+
 # ==================================================== تاریخچه ویرایش
 class TestIntentHistory(unittest.TestCase):
     @classmethod
