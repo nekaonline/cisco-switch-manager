@@ -560,6 +560,7 @@ INTERFACE_ROLES = [
     {"id": "access-server", "title": "سرور", "desc": "پورت سرور بدون Port-Security سخت‌گیرانه"},
     {"id": "access-printer", "title": "چاپگر / IoT", "desc": "دستگاه ثابت با MAC مشخص"},
     {"id": "access-ap", "title": "اکسس‌پوینت", "desc": "ترانک محدود برای AP بی‌سیم"},
+    {"id": "access-switch", "title": "سوئیچ/هاب مجاز", "desc": "اتصال عمدی یک سوئیچ یا هاب کوچک — چند دستگاه پشت این پورت مجاز است"},
     {"id": "trunk", "title": "ترانک", "desc": "اتصال به سوئیچ یا روتر دیگر"},
     {"id": "uplink", "title": "آپلینک", "desc": "اتصال به لایه بالاتر، مورد اعتماد DHCP/ARP"},
     {"id": "routed", "title": "لایه ۳ (Routed)", "desc": "پورت مسیریابی‌شده با آدرس IP"},

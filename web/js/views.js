@@ -391,11 +391,23 @@ Views.live = async () => {
     'err-disabled': '<span class="badge danger">Err-Disabled</span>',
   }[s] || `<span class="badge info">${esc(s)}</span>`);
 
-  const ports = (data.ports || []).map((p) => `<tr>
+  const macCountByPort = {};
+  (data.macs || []).forEach((m) => {
+    if (!m.port) return;
+    (macCountByPort[m.port] = macCountByPort[m.port] || new Set()).add(m.mac);
+  });
+
+  const ports = (data.ports || []).map((p) => {
+    const count = (macCountByPort[p.port] || new Set()).size;
+    return `<tr>
     <td class="mono">${esc(p.port)}</td><td>${esc(p.name || '—')}</td>
     <td>${statusBadge(p.status)}</td><td class="mono">${esc(p.vlan)}</td>
     <td class="mono">${esc(p.duplex)}</td><td class="mono">${esc(p.speed)}</td>
-    <td class="fs-s">${esc(p.type)}</td></tr>`).join('');
+    <td class="fs-s">${esc(p.type)}</td>
+    <td>${count > 1
+      ? `<span class="badge warn" title="چند دستگاه روی این پورت دیده شده — احتمال اتصال سوئیچ یا هاب غیرمجاز">${fa(count)}</span>`
+      : fa(count)}</td></tr>`;
+  }).join('');
 
   const vlans = (data.vlans || []).map((v) => `<tr>
     <td class="mono">${fa(v.id)}</td><td>${esc(v.name)}</td>
@@ -432,7 +444,8 @@ Views.live = async () => {
       <button class="btn sm" data-act="live-refresh">↻ بازخوانی</button></div>
       <div class="tbl-wrap" style="max-height:460px"><table class="tbl"><thead><tr>
         <th>پورت</th><th>توضیح</th><th>وضعیت</th><th>VLAN</th><th>Duplex</th><th>سرعت</th><th>نوع</th>
-      </tr></thead><tbody>${ports || '<tr><td colspan="7" class="empty">داده‌ای دریافت نشد</td></tr>'}</tbody>
+        <th title="تعداد MAC متفاوت دیده‌شده روی این پورت">تعداد دستگاه</th>
+      </tr></thead><tbody>${ports || '<tr><td colspan="8" class="empty">داده‌ای دریافت نشد</td></tr>'}</tbody>
       </table></div></div>
     <div class="grid g2">
       <div class="card"><div class="card-h"><h2>VLANهای فعال</h2></div>
@@ -582,6 +595,9 @@ Views.links = async () => {
     <td>${esc(s.hostname || '—')}</td>
     <td class="fs-s">${esc(s.vendor || '—')}</td>
     <td class="mono">${esc(s.vlan || '—')}</td>
+    <td>${s.device_count > 1
+      ? `<span class="badge warn" title="چند دستگاه روی این پورت دیده شده — احتمال اتصال سوئیچ یا هاب غیرمجاز">${fa(s.device_count)}</span>`
+      : fa(s.device_count || 0)}</td>
     <td><button class="btn sm ghost" data-act="link-filter"
       data-iface="${attr(s.interface)}">سابقه</button></td></tr>`).join('');
 
@@ -653,9 +669,10 @@ Views.links = async () => {
     ${LinkUI.tab === 'summary' ? `<div class="tbl-wrap" style="max-height:620px">
       <table class="tbl"><thead><tr>
         <th>پورت</th><th>وضعیت</th><th>از</th><th>آخرین بار بالا بوده</th>
-        <th>MAC</th><th>IP</th><th>نام دستگاه</th><th>سازنده</th><th>VLAN</th><th></th>
+        <th>MAC</th><th>IP</th><th>نام دستگاه</th><th>سازنده</th><th>VLAN</th>
+        <th title="تعداد دستگاه (MAC) متفاوت دیده‌شده روی این پورت">تعداد دستگاه</th><th></th>
       </tr></thead><tbody>${summaryRows
-      || '<tr><td colspan="10" class="empty">هنوز پایشی انجام نشده — دکمه «پایش اکنون» را بزنید</td></tr>'}
+      || '<tr><td colspan="11" class="empty">هنوز پایشی انجام نشده — دکمه «پایش اکنون» را بزنید</td></tr>'}
       </tbody></table></div>` : ''}
     ${LinkUI.tab === 'events' ? `<div class="tbl-wrap" style="max-height:620px">
       <table class="tbl"><thead><tr>
@@ -1096,6 +1113,12 @@ function alertRuleRow(r, isAdmin) {
       ${params.length ? `<div class="row mt-s" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
         ${params.map((p) => {
           const schema = r.param_schema[p];
+          if (schema.type === 'bool') {
+            return `<label class="switch" style="margin:0 10px 6px 0">
+              <input type="checkbox" data-rule-param="${attr(r.key)}" data-param="${attr(p)}"
+                data-param-type="bool" ${r.params[p] ? 'checked' : ''} ${isAdmin ? '' : 'disabled'}>
+              <span class="track"></span><span class="lbl">${esc(schema.label)}</span></label>`;
+          }
           return `<div class="field" style="min-width:150px;margin:0">
             <label style="font-size:11px">${esc(schema.label)}${schema.unit ? ` (${esc(schema.unit)})` : ''}</label>
             <input type="number" class="mono" min="${schema.min}" max="${schema.max}"
@@ -1103,8 +1126,12 @@ function alertRuleRow(r, isAdmin) {
               ${isAdmin ? '' : 'disabled'}></div>`;
         }).join('')}
         ${isAdmin ? `<button class="btn sm ghost" data-act="alert-rule-save-params"
-          data-key="${attr(r.key)}">💾 ذخیره آستانه</button>` : ''}
-      </div>` : ''}
+          data-key="${attr(r.key)}">💾 ذخیره</button>` : ''}
+      </div>
+      ${r.key === 'port_device_fanout' && r.params.auto_disable ? `<div class="alert warn mt-s">
+        <span class="ic">⚠️</span><div>با فعال بودن «غیرفعال‌سازی خودکار»، به‌محض نقض این قاعده
+        سامانه با SSH به دستگاه وصل شده و همان پورت را خاموش (shutdown) می‌کند.</div></div>` : ''}
+      ` : ''}
     </div>
   </div>`;
 }

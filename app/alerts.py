@@ -16,6 +16,11 @@
 
 هر قاعده با `key` یکتا در جدول `alert_rules` قابل فعال/غیرفعال کردن و تنظیم
 آستانه است؛ در نبود رکورد تنظیمات، مقادیر پیش‌فرض خود قاعده استفاده می‌شود.
+
+استثنا: قاعده «port_device_fanout» در صورت فعال بودن پارامتر `auto_disable`،
+علاوه بر ثبت هشدار، با یک اتصال SSH کوتاه پورت متخلف را خاموش می‌کند (نگاه
+کنید به `_auto_disable_port`). این تنها قاعده‌ای است که به دستگاه زنده متصل
+می‌شود؛ بقیه قواعد کاملاً بر پایه داده‌های از پیش ذخیره‌شده عمل می‌کنند.
 """
 from __future__ import annotations
 
@@ -24,13 +29,21 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import db
+from . import device as dev
 from . import validators as V
+from .cryptobox import decrypt
 
 SEVERITY_FA = {"critical": "بحرانی", "high": "بالا", "medium": "متوسط", "low": "پایین"}
 CATEGORY_FA = {
     "link": "سلامت لینک", "device": "دسترس‌پذیری دستگاه", "security": "امنیت",
     "auth": "احراز هویت", "backup": "پشتیبان‌گیری", "config": "یکپارچگی پیکربندی",
 }
+
+# نقش‌های فنی پورت که ذاتاً یا به‌عمد چند دستگاه پشت آن‌ها وجود دارد و باید از
+# هشدار «تعداد دستگاه غیرمجاز» مستثنی باشند.
+FANOUT_EXEMPT_ROLES = frozenset({
+    "trunk", "uplink", "access-ap", "access-voice", "routed", "unused", "access-switch",
+})
 
 
 @dataclass
@@ -376,6 +389,89 @@ def r_port_security_violation(_params: dict) -> list[Finding]:
     ]
 
 
+@rule(
+    "port_device_fanout", "تعداد دستگاه غیرمجاز روی یک پورت",
+    "روی یک پورت دسترسی معمولی، تعداد دستگاه (MAC) بیش از حداکثر مجاز همان پورت"
+    " دیده شده — نشانه اتصال یک سوئیچ، هاب یا روتر غیرمجاز که چند نفر از یک"
+    " پورت استفاده می‌کنند. پورت‌های ترانک، آپلینک، اکسس‌پوینت، تلفن و «سوئیچ/هاب"
+    " مجاز» از این بررسی مستثنی‌اند.",
+    "security", "high",
+    params={
+        "auto_disable": {"label": "غیرفعال‌سازی خودکار پورت هنگام نقض", "type": "bool",
+                         "default": False},
+    })
+def r_port_device_fanout(_params: dict) -> list[Finding]:
+    out: list[Finding] = []
+    for intent_row in db.query(
+            "SELECT i.device_id, i.payload, d.name AS device_name "
+            "FROM intents i JOIN devices d ON d.id = i.device_id"):
+        try:
+            intent = json.loads(intent_row["payload"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        ports = {p.get("name"): p for p in
+                (intent.get("interfaces", {}) or {}).get("list", []) or [] if p.get("name")}
+        if not ports:
+            continue
+        default_max = (intent.get("interfaces", {}) or {}).get("defaults", {}) \
+            .get("access", {}).get("ps_maximum")
+
+        link_rows = db.query(
+            "SELECT interface, device_count FROM link_state "
+            "WHERE device_id=? AND state='up' AND device_count > 1",
+            (intent_row["device_id"],))
+        for r in link_rows:
+            port = ports.get(r["interface"])
+            if not port or port.get("role", "access-user") in FANOUT_EXEMPT_ROLES:
+                continue
+            threshold = V.integer(port.get("ps_maximum") or default_max or 3,
+                                  "حداکثر دستگاه مجاز", 1, 200, 3)
+            if r["device_count"] <= threshold:
+                continue
+            out.append(Finding(
+                fingerprint=f"port_device_fanout:{intent_row['device_id']}:{r['interface']}",
+                title=f"تعداد دستگاه غیرمجاز روی {_safe_iface(r['interface'])}",
+                detail=(f"روی پورت {r['interface']} دستگاه «{intent_row['device_name']}»، "
+                       f"{r['device_count']} دستگاه (MAC) متفاوت دیده شده؛ بیشتر از حد "
+                       f"مجاز این پورت ({threshold}). احتمال اتصال یک سوئیچ، هاب یا روتر "
+                       f"غیرمجاز وجود دارد."),
+                device_id=intent_row["device_id"],
+                context={"interface": r["interface"], "count": r["device_count"],
+                         "max_allowed": threshold,
+                         "device_role": port.get("device_role", "")}))
+    return out
+
+
+def _auto_disable_port(finding: Finding) -> None:
+    """خاموش‌کردن خودکار پورت متخلف از طریق SSH (فقط برای port_device_fanout)."""
+    iface = finding.context.get("interface", "")
+    device = db.query_one("SELECT * FROM devices WHERE id=?", (finding.device_id,)) \
+        if finding.device_id else None
+    if not device or not iface:
+        return
+    if not device["host"] or not device["username"] or not device["password_enc"]:
+        finding.detail += " (دستگاه آدرس یا اعتبارنامه ندارد؛ غیرفعال‌سازی خودکار ممکن نشد.)"
+        return
+    try:
+        iface_name = V.interface_name(iface)
+        with dev.SwitchSession(device, decrypt(device["password_enc"]),
+                               decrypt(device["secret_enc"])) as sess:
+            result = sess.apply([f"interface {iface_name}", " shutdown"], save=True)
+        db.execute(
+            "INSERT INTO changes(device_id, commands, output, mode, status, created_at, "
+            "created_by) VALUES(?,?,?,?,?,?,?)",
+            (finding.device_id, f"interface {iface_name}\n shutdown",
+             result.get("output", ""), "apply", "ok", db.now(), "سامانه (هشدار خودکار)"))
+        db.log_action(
+            "سامانه", "", "غیرفعال‌سازی خودکار پورت به‌دلیل هشدار",
+            f"{device['name']} / {iface_name}",
+            "تعداد دستگاه روی این پورت بیش از حد مجاز بود.", "warning")
+        finding.detail += " ⚠️ این پورت به‌صورت خودکار غیرفعال (shutdown) شد."
+        finding.context["auto_disabled"] = True
+    except (dev.DeviceError, V.ValidationError) as exc:
+        finding.detail += f" (تلاش برای غیرفعال‌سازی خودکار ناموفق بود: {exc})"
+
+
 register_external(
     "backup_failed", "شکست پشتیبان‌گیری خودکار",
     "اتصال برای پشتیبان‌گیری زمان‌بندی‌شده به دستگاه ناموفق بوده است.",
@@ -447,8 +543,11 @@ def update_rule(key: str, enabled: bool | None, params: dict[str, Any] | None,
             schema = meta.params.get(p)
             if not schema:
                 continue
-            new_params[p] = V.integer(value, schema["label"], schema["min"], schema["max"],
-                                      schema["default"])
+            if schema.get("type") == "bool":
+                new_params[p] = V.boolean(value, schema.get("default", False))
+            else:
+                new_params[p] = V.integer(value, schema["label"], schema["min"],
+                                          schema["max"], schema["default"])
     db.execute(
         "UPDATE alert_rules SET enabled=?, params=?, updated_at=?, updated_by=? WHERE key=?",
         (new_enabled, json.dumps(new_params, ensure_ascii=False), db.now(), username, key))
@@ -531,6 +630,16 @@ def evaluate_all() -> dict[str, Any]:
         except Exception as exc:  # pragma: no cover - نباید کل ارزیابی را متوقف کند
             errors.append(f"{key}: {exc}")
             continue
+        if key == "port_device_fanout" and row["params"].get("auto_disable") and findings:
+            already_active = {r["fingerprint"] for r in db.query(
+                "SELECT fingerprint FROM alerts WHERE rule_key=? AND status != 'resolved'",
+                (key,))}
+            for finding in findings:
+                if finding.fingerprint not in already_active:
+                    try:
+                        _auto_disable_port(finding)
+                    except Exception as exc:  # pragma: no cover - نباید ارزیابی را متوقف کند
+                        errors.append(f"{key} (اقدام خودکار): {exc}")
         if meta.kind == "state":
             fired, resolved = _reconcile_state(meta, findings)
         else:

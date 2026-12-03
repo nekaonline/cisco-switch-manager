@@ -103,13 +103,18 @@ def parse_arp(text: str) -> list[dict[str, str]]:
     return out
 
 
-def build_endpoint_index(device_outputs: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """ترکیب همه منابع و ساخت نقشه «اینترفیس → مشخصات دستگاه متصل»."""
+def build_endpoint_index(device_outputs: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    """ترکیب همه منابع و ساخت نقشه «اینترفیس → فهرست دستگاه‌های متصل».
+
+    هر پورت می‌تواند بیش از یک دستگاه متمایز (MAC) داشته باشد — مثلاً وقتی یک
+    سوئیچ، هاب یا روتر غیرمجاز پشت پورت وصل شده. بنابراین نتیجه برای هر
+    اینترفیس یک فهرست است، نه یک دستگاه تکی.
+    """
     from .parser import parse_mac_table
     from .device import parse_cdp_neighbors
 
     by_mac: dict[str, dict[str, Any]] = {}
-    by_iface: dict[str, dict[str, Any]] = {}
+    cdp_by_iface: dict[str, dict[str, Any]] = {}
 
     def merge(entry: dict[str, Any]) -> None:
         mac = entry.get("mac") or ""
@@ -133,26 +138,29 @@ def build_endpoint_index(device_outputs: dict[str, str]) -> dict[str, dict[str, 
             merge({"mac": mac, "vlan": row.get("vlan"), "interface": row.get("port"),
                    "source": "mac-table"})
 
-    # نام دستگاه از CDP/LLDP
+    # نام دستگاه از CDP/LLDP (برای غنی‌سازی دستگاه‌های همان پورت)
     for n in parse_cdp_neighbors(device_outputs.get("cdp", "")):
         iface = V.expand_interface_abbrev(n.get("local_port", ""))
         if not iface:
             continue
-        slot = by_iface.setdefault(iface, {})
+        slot = cdp_by_iface.setdefault(iface, {})
         slot.setdefault("hostname", n.get("device", ""))
         if n.get("ip"):
             slot.setdefault("ip", n["ip"])
         if n.get("platform"):
             slot.setdefault("vendor", n["platform"][:40])
 
+    by_iface: dict[str, list[dict[str, Any]]] = {}
     for entry in by_mac.values():
         iface = V.expand_interface_abbrev(entry.get("interface", ""))
         if not iface:
             continue
-        slot = by_iface.setdefault(iface, {})
-        for field in ("mac", "ip", "vlan", "vendor", "source"):
-            if entry.get(field) and not slot.get(field):
-                slot[field] = entry[field]
+        merged = dict(entry)
+        cdp = cdp_by_iface.get(iface, {})
+        for field in ("hostname", "ip", "vendor"):
+            if cdp.get(field) and not merged.get(field):
+                merged[field] = cdp[field]
+        by_iface.setdefault(iface, []).append(merged)
     return by_iface
 
 
@@ -217,10 +225,14 @@ def ingest(device_id: int, outputs: dict[str, str],
         iface = V.expand_interface_abbrev(row["port"])
         state = "up" if row["status"] == "connected" else (
             "err-disabled" if row["status"] == "err-disabled" else "down")
-        info = endpoints.get(iface, {})
-        if state == "up" and info.get("mac"):
+        devices_here = endpoints.get(iface, [])
+        device_count = len(devices_here)
+        # دستگاه با IP شناخته‌شده (قابل اعتمادتر) به‌عنوان نماینده پورت انتخاب می‌شود
+        info = next((d for d in devices_here if d.get("ip")), devices_here[0] if devices_here else {})
+        if state == "up" and devices_here:
             seen_now += 1
-            _upsert_endpoint(device_id, iface, info, now, resolve_dns)
+            for ep in devices_here:
+                _upsert_endpoint(device_id, iface, ep, now, resolve_dns)
 
         prev = previous.get(iface)
         changed = prev is None or prev["state"] != state
@@ -239,11 +251,12 @@ def ingest(device_id: int, outputs: dict[str, str],
         since = now if changed else (prev or {}).get("since", now)
         db.execute(
             "INSERT INTO link_state(device_id, interface, state, since, last_up, "
-            "last_down, updated_at) VALUES(?,?,?,?,?,?,?) "
+            "last_down, updated_at, device_count) VALUES(?,?,?,?,?,?,?,?) "
             "ON CONFLICT(device_id, interface) DO UPDATE SET state=excluded.state, "
             "since=excluded.since, last_up=excluded.last_up, "
-            "last_down=excluded.last_down, updated_at=excluded.updated_at",
-            (device_id, iface, state, since, last_up, last_down, now))
+            "last_down=excluded.last_down, updated_at=excluded.updated_at, "
+            "device_count=excluded.device_count",
+            (device_id, iface, state, since, last_up, last_down, now, device_count))
 
     psec_count = _ingest_port_security(device_id, outputs.get("port_security", ""))
 
@@ -320,6 +333,7 @@ def port_summary(device_id: int) -> list[dict[str, Any]]:
     """وضعیت فعلی هر پورت + آخرین زمان بالا بودن + دستگاه متصل."""
     rows = db.query(
         "SELECT ls.interface, ls.state, ls.since, ls.last_up, ls.last_down, "
+        "       ls.device_count, "
         "       e.mac, e.ip, e.hostname, e.vendor, e.vlan, e.source, e.last_seen, "
         "       e.first_seen, e.seen_count "
         "FROM link_state ls "

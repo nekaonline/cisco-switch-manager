@@ -315,6 +315,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("login_attempts", "user_agent", "TEXT DEFAULT ''"),
     ("login_attempts", "reason", "TEXT DEFAULT ''"),
     ("audit_log", "mac", "TEXT DEFAULT ''"),
+    ("link_state", "device_count", "INTEGER DEFAULT 0"),
 ]
 
 

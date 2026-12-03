@@ -130,6 +130,21 @@ class TestInterfaceSection(unittest.TestCase):
         self.assertIn(" switchport access vlan 999", cfg)
         self.assertIn(" shutdown", cfg)
 
+    def test_access_switch_role_behaves_like_hardened_access_port(self):
+        """«سوئیچ/هاب مجاز» باید مثل یک پورت دسترسی معمولی پیکربندی شود؛
+        استثنای آن فقط در موتور هشدار مانیتورینگ است، نه در تولید دستور."""
+        it = base_intent()
+        it["interfaces"]["list"] = [{
+            "name": "GigabitEthernet1/0/15", "role": "access-switch", "enabled": True,
+            "access_vlan": 10, "port_security": True, "ps_maximum": 24,
+            "ps_violation": "restrict",
+        }]
+        cfg = generator.generate(it, ["interfaces"])["config"]
+        self.assertEqual(generator.generate(it, ["interfaces"])["errors"], [])
+        self.assertIn("interface GigabitEthernet1/0/15", cfg)
+        self.assertIn(" switchport mode access", cfg)
+        self.assertIn(" switchport port-security maximum 24", cfg)
+
     def test_invalid_interface_name_reports_error(self):
         it = base_intent()
         it["interfaces"]["list"] = [{"name": "NotAnInterface9", "role": "access-user"}]

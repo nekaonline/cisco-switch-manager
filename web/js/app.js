@@ -683,10 +683,13 @@ async function handleAction(action, el, ev) {
       const key = el.getAttribute('data-key');
       const inputs = document.querySelectorAll(`[data-rule-param="${CSS.escape(key)}"]`);
       const params = {};
-      inputs.forEach((i) => { params[i.getAttribute('data-param')] = Number(i.value); });
+      inputs.forEach((i) => {
+        params[i.getAttribute('data-param')] =
+          i.getAttribute('data-param-type') === 'bool' ? i.checked : Number(i.value);
+      });
       const r = await apiTry(`/api/alert-rules/${encodeURIComponent(key)}`,
         { method: 'PUT', body: { params } }, 'در حال ذخیره…');
-      if (r) { toast('آستانه قاعده ذخیره شد.', 'ok'); await navigate('settings'); }
+      if (r) { toast('تنظیمات قاعده ذخیره شد.', 'ok'); await navigate('settings'); }
       break;
     }
 

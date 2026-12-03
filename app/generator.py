@@ -365,7 +365,8 @@ def gen_interfaces(intent: dict) -> Section:
     for port in ic.get("list", []):
         role = V.choice(port.get("role", "access-user"), "نقش پورت",
                         ["access-user", "access-voice", "access-server", "access-printer",
-                         "access-ap", "trunk", "uplink", "routed", "unused"], "access-user")
+                         "access-ap", "access-switch", "trunk", "uplink", "routed", "unused"],
+                        "access-user")
         ifname = V.interface_name(port.get("name"))
         if role == "unused":
             unused.append(ifname)

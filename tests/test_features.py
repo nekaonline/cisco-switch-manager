@@ -260,13 +260,27 @@ class TestTelemetry(unittest.TestCase):
 
     def test_endpoint_index_merges_sources(self):
         idx = telemetry.build_endpoint_index(self.outputs)
-        p1 = idx.get("GigabitEthernet1/0/1", {})
+        p1 = idx.get("GigabitEthernet1/0/1", [{}])[0]
         self.assertEqual(p1.get("mac"), "0011.2233.4455")
         self.assertEqual(p1.get("ip"), "10.10.10.51")
         self.assertEqual(p1.get("source"), "dhcp-snooping")
-        p2 = idx.get("GigabitEthernet1/0/2", {})
+        p2 = idx.get("GigabitEthernet1/0/2", [{}])[0]
         self.assertEqual(p2.get("hostname"), "RADIOLOGY-PC.corp.local")
         self.assertEqual(p2.get("mac"), "00aa.bbcc.ddee")
+
+    def test_endpoint_index_lists_multiple_devices_on_one_port(self):
+        """شبیه‌سازی اتصال یک هاب غیرمجاز: چند MAC روی یک پورت."""
+        mac_table = (
+            "  Vlan    Mac Address       Type        Ports\n"
+            "  ----    -----------       --------    -----\n"
+            "    10    0011.2233.4455    DYNAMIC     Gi1/0/9\n"
+            "    10    0011.2233.4456    DYNAMIC     Gi1/0/9\n"
+            "    10    0011.2233.4457    DYNAMIC     Gi1/0/9\n")
+        idx = telemetry.build_endpoint_index({"mac_table": mac_table})
+        devices = idx.get("GigabitEthernet1/0/9", [])
+        self.assertEqual(len(devices), 3)
+        self.assertEqual({d["mac"] for d in devices},
+                         {"0011.2233.4455", "0011.2233.4456", "0011.2233.4457"})
 
     def test_ingest_records_events_and_endpoints(self):
         db.execute("DELETE FROM link_events WHERE device_id=?", (self.device_id,))

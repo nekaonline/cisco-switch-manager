@@ -1,18 +1,38 @@
 """آزمون موتور مانیتورینگ هوشمند و هشدار (آلارم)."""
+import json
 import os
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("CSM_DATA_DIR", tempfile.mkdtemp(prefix="csm-alerts-"))
 
 from app import alerts, db, telemetry
 
 
-def make_device(name: str, host: str = "10.0.0.1") -> int:
+def make_device(name: str, host: str = "10.0.0.1", username: str = "n",
+                password_enc: str = "") -> int:
     db.execute(
-        "INSERT INTO devices(name, host, port, username, created_at, updated_at) "
-        "VALUES(?,?,?,?,?,?)", (name, host, 22, "n", db.now(), db.now()))
+        "INSERT INTO devices(name, host, port, username, password_enc, created_at, "
+        "updated_at) VALUES(?,?,?,?,?,?,?)",
+        (name, host, 22, username, password_enc, db.now(), db.now()))
     return db.query_one("SELECT id FROM devices WHERE name=?", (name,))["id"]
+
+
+def set_intent(device_id: int, ports: list, access_defaults: dict | None = None) -> None:
+    payload = {"interfaces": {"list": ports,
+                              "defaults": {"access": access_defaults or {}}}}
+    db.execute("DELETE FROM intents WHERE device_id=?", (device_id,))
+    db.execute("INSERT INTO intents(device_id, payload, updated_at) VALUES(?,?,?)",
+              (device_id, json.dumps(payload), db.now()))
+
+
+def set_link_state(device_id: int, interface: str, device_count: int,
+                   state: str = "up") -> None:
+    db.execute(
+        "INSERT INTO link_state(device_id, interface, state, since, device_count, "
+        "updated_at) VALUES(?,?,?,?,?,?)",
+        (device_id, interface, state, db.now(), device_count, db.now()))
 
 
 class AlertsTestCase(unittest.TestCase):
@@ -21,7 +41,7 @@ class AlertsTestCase(unittest.TestCase):
     def setUp(self):
         db.init_db()
         for table in ("alerts", "alert_rules", "link_events", "link_state",
-                      "scans", "snapshots", "changes", "restores",
+                      "scans", "snapshots", "changes", "restores", "intents",
                       "login_attempts", "port_security_state", "devices"):
             db.execute(f"DELETE FROM {table}")
         alerts.seed_defaults()
@@ -598,6 +618,160 @@ class TestSummaryAndListing(AlertsTestCase):
         item = alerts.list_alerts()[0]
         self.assertEqual(item["device_name"], "نمایشگاه")
         self.assertEqual(item["category_fa"], "سلامت لینک")
+
+
+class TestPortDeviceFanout(AlertsTestCase):
+    def test_fires_when_count_exceeds_port_ps_maximum(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 2}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=5)
+        findings = alerts.r_port_device_fanout({})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].context["count"], 5)
+        self.assertEqual(findings[0].context["max_allowed"], 2)
+
+    def test_no_fire_when_count_within_threshold(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 5}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=3)
+        self.assertEqual(alerts.r_port_device_fanout({}), [])
+
+    def test_falls_back_to_access_defaults_ps_maximum(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user"}],
+                  access_defaults={"ps_maximum": 2})
+        set_link_state(dev_id, "Gi1/0/9", device_count=4)
+        findings = alerts.r_port_device_fanout({})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].context["max_allowed"], 2)
+
+    def test_falls_back_to_hardcoded_default_of_three(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user"}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=4)
+        findings = alerts.r_port_device_fanout({})
+        self.assertEqual(findings[0].context["max_allowed"], 3)
+
+    def test_exempt_roles_never_fire(self):
+        dev_id = make_device("SW1")
+        for i, role in enumerate(sorted(alerts.FANOUT_EXEMPT_ROLES)):
+            iface = f"Gi1/0/{i}"
+            set_intent(dev_id, [{"name": iface, "role": role, "ps_maximum": 1}])
+            set_link_state(dev_id, iface, device_count=50)
+            self.assertEqual(alerts.r_port_device_fanout({}), [],
+                             f"role={role} باید مستثنی باشد")
+            db.execute("DELETE FROM link_state WHERE device_id=?", (dev_id,))
+
+    def test_port_down_is_ignored(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=10, state="down")
+        self.assertEqual(alerts.r_port_device_fanout({}), [])
+
+    def test_port_not_in_intent_is_skipped(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=10)
+        self.assertEqual(alerts.r_port_device_fanout({}), [])
+
+    def test_auto_resolves_when_count_drops(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=5)
+        alerts.evaluate_all()
+        self.assertEqual(db.query_one(
+            "SELECT COUNT(*) c FROM alerts WHERE rule_key='port_device_fanout' "
+            "AND status='active'")["c"], 1)
+        db.execute("UPDATE link_state SET device_count=1 WHERE device_id=?", (dev_id,))
+        alerts.evaluate_all()
+        row = db.query_one("SELECT status FROM alerts WHERE rule_key='port_device_fanout'")
+        self.assertEqual(row["status"], "resolved")
+
+
+class TestPortDeviceFanoutAutoDisable(AlertsTestCase):
+    def _mock_session(self):
+        session = MagicMock()
+        session.apply.return_value = {"output": "shutdown applied"}
+        ctx = MagicMock()
+        ctx.__enter__.return_value = session
+        ctx.__exit__.return_value = False
+        return ctx, session
+
+    def test_auto_disable_issues_shutdown_and_logs_change(self):
+        dev_id = make_device("SW1", password_enc="enc-pw")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=5)
+        alerts.update_rule("port_device_fanout", None, {"auto_disable": True}, "tester")
+
+        ctx, session = self._mock_session()
+        with patch.object(alerts.dev, "SwitchSession", return_value=ctx) as mock_cls, \
+                patch.object(alerts, "decrypt", return_value="secret"):
+            alerts.evaluate_all()
+
+        mock_cls.assert_called_once()
+        session.apply.assert_called_once()
+        applied_commands = session.apply.call_args[0][0]
+        self.assertIn("interface GigabitEthernet1/0/9", applied_commands)
+        self.assertIn(" shutdown", applied_commands)
+
+        change = db.query_one("SELECT * FROM changes WHERE device_id=?", (dev_id,))
+        self.assertIsNotNone(change)
+        self.assertEqual(change["mode"], "apply")
+        self.assertEqual(change["status"], "ok")
+
+        alert = db.query_one("SELECT * FROM alerts WHERE rule_key='port_device_fanout'")
+        self.assertIn("غیرفعال", alert["detail"])
+
+    def test_auto_disable_off_by_default_does_not_touch_device(self):
+        dev_id = make_device("SW1", password_enc="enc-pw")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=5)
+
+        with patch.object(alerts.dev, "SwitchSession") as mock_cls:
+            alerts.evaluate_all()
+        mock_cls.assert_not_called()
+
+    def test_auto_disable_skipped_without_credentials(self):
+        dev_id = make_device("SW1", password_enc="")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=5)
+        alerts.update_rule("port_device_fanout", None, {"auto_disable": True}, "tester")
+
+        with patch.object(alerts.dev, "SwitchSession") as mock_cls:
+            alerts.evaluate_all()
+        mock_cls.assert_not_called()
+        alert = db.query_one("SELECT * FROM alerts WHERE rule_key='port_device_fanout'")
+        self.assertIn("اعتبارنامه", alert["detail"])
+
+    def test_auto_disable_not_repeated_on_next_evaluation(self):
+        """نباید هر دو دقیقه دوباره فرمان shutdown ارسال شود."""
+        dev_id = make_device("SW1", password_enc="enc-pw")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=5)
+        alerts.update_rule("port_device_fanout", None, {"auto_disable": True}, "tester")
+
+        ctx, session = self._mock_session()
+        with patch.object(alerts.dev, "SwitchSession", return_value=ctx), \
+                patch.object(alerts, "decrypt", return_value="secret"):
+            alerts.evaluate_all()
+            alerts.evaluate_all()
+        session.apply.assert_called_once()
+
+    def test_device_error_during_shutdown_is_recorded_in_detail(self):
+        dev_id = make_device("SW1", password_enc="enc-pw")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user", "ps_maximum": 1}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=5)
+        alerts.update_rule("port_device_fanout", None, {"auto_disable": True}, "tester")
+
+        from app import device as dev_module
+        with patch.object(alerts.dev, "SwitchSession",
+                          side_effect=dev_module.DeviceError("اتصال ناموفق")), \
+                patch.object(alerts, "decrypt", return_value="secret"):
+            result = alerts.evaluate_all()
+
+        self.assertEqual(result["errors"], [])
+        alert = db.query_one("SELECT * FROM alerts WHERE rule_key='port_device_fanout'")
+        self.assertIn("اتصال ناموفق", alert["detail"])
 
 
 if __name__ == "__main__":

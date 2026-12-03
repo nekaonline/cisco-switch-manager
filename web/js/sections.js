@@ -171,13 +171,14 @@ Sections.vlans = () => {
 /* ============================ ۴) پورت‌ها ============================ */
 const ROLE_FA = {
   'access-user': 'کاربر', 'access-voice': 'کاربر+تلفن', 'access-server': 'سرور',
-  'access-printer': 'چاپگر/IoT', 'access-ap': 'اکسس‌پوینت', trunk: 'ترانک',
+  'access-printer': 'چاپگر/IoT', 'access-ap': 'اکسس‌پوینت',
+  'access-switch': 'سوئیچ/هاب مجاز', trunk: 'ترانک',
   uplink: 'آپلینک', routed: 'لایه ۳', unused: 'بلااستفاده',
 };
 const ROLE_COLOR = {
   'access-user': '#4f7cff', 'access-voice': '#22d3ee', 'access-server': '#22c55e',
-  'access-printer': '#f59e0b', 'access-ap': '#8b5cf6', trunk: '#22d3ee',
-  uplink: '#8b5cf6', routed: '#f59e0b', unused: '#64748b',
+  'access-printer': '#f59e0b', 'access-ap': '#8b5cf6', 'access-switch': '#16a34a',
+  trunk: '#22d3ee', uplink: '#8b5cf6', routed: '#f59e0b', unused: '#64748b',
 };
 
 const PortsUI = { selected: new Set(), filter: '', roleFilter: '', deviceRoleFilter: '', colorBy: 'device' };
