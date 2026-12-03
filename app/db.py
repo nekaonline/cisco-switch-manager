@@ -260,6 +260,33 @@ CREATE TABLE IF NOT EXISTS topology_links (
 CREATE INDEX IF NOT EXISTS idx_topo_device ON topology_links(device_id);
 CREATE INDEX IF NOT EXISTS idx_topo_neighbor ON topology_links(neighbor_device_id);
 
+-- نمونه‌های دوره‌ای سلامت سخت‌افزار دستگاه (CPU، حافظه، دما) — پایه نمودار و هشدار
+CREATE TABLE IF NOT EXISTS device_health (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id    INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    cpu_5s       INTEGER DEFAULT 0,
+    cpu_1m       INTEGER DEFAULT 0,
+    cpu_5m       INTEGER DEFAULT 0,
+    mem_used_pct INTEGER DEFAULT 0,
+    temp_celsius INTEGER,
+    ts           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_health_dev ON device_health(device_id, ts DESC);
+
+-- آخرین وضعیت DOM فرستنده‌گیرنده نوری (SFP) هر پورت
+CREATE TABLE IF NOT EXISTS transceiver_state (
+    device_id  INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    interface  TEXT NOT NULL,
+    present    INTEGER DEFAULT 1,
+    temp_c     REAL,
+    voltage    REAL,
+    current_ma REAL,
+    tx_dbm     REAL,
+    rx_dbm     REAL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (device_id, interface)
+);
+
 -- تنظیمات هر قاعده هشدار (فعال/غیرفعال و آستانه‌ها)
 CREATE TABLE IF NOT EXISTS alert_rules (
     key         TEXT PRIMARY KEY,

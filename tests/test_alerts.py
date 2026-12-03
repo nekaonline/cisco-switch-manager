@@ -42,7 +42,8 @@ class AlertsTestCase(unittest.TestCase):
         db.init_db()
         for table in ("alerts", "alert_rules", "link_events", "link_state",
                       "scans", "snapshots", "changes", "restores", "intents",
-                      "login_attempts", "port_security_state", "devices"):
+                      "login_attempts", "port_security_state", "endpoints",
+                      "device_health", "transceiver_state", "app_settings", "devices"):
             db.execute(f"DELETE FROM {table}")
         alerts.seed_defaults()
 
@@ -772,6 +773,232 @@ class TestPortDeviceFanoutAutoDisable(AlertsTestCase):
         self.assertEqual(result["errors"], [])
         alert = db.query_one("SELECT * FROM alerts WHERE rule_key='port_device_fanout'")
         self.assertIn("اتصال ناموفق", alert["detail"])
+
+
+def set_endpoint(device_id: int, interface: str, mac: str, last_seen: int) -> None:
+    db.execute(
+        "INSERT INTO endpoints(device_id, interface, mac, source, first_seen, last_seen) "
+        "VALUES(?,?,?,?,?,?)", (device_id, interface, mac, "mac-table", last_seen, last_seen))
+
+
+def set_health(device_id: int, cpu_5m: int = 10, mem_used_pct: int = 10,
+              temp_celsius: int | None = 25, ts: int | None = None) -> None:
+    db.execute(
+        "INSERT INTO device_health(device_id, cpu_5s, cpu_1m, cpu_5m, mem_used_pct, "
+        "temp_celsius, ts) VALUES(?,?,?,?,?,?,?)",
+        (device_id, cpu_5m, cpu_5m, cpu_5m, mem_used_pct, temp_celsius, ts or db.now()))
+
+
+def set_transceiver(device_id: int, interface: str, temp_c: float | None = 30.0,
+                    rx_dbm: float | None = -5.0) -> None:
+    db.execute(
+        "INSERT INTO transceiver_state(device_id, interface, present, temp_c, voltage, "
+        "current_ma, tx_dbm, rx_dbm, updated_at) VALUES(?,?,1,?,?,?,?,?,?)",
+        (device_id, interface, temp_c, 3.3, 10.0, -3.0, rx_dbm, db.now()))
+
+
+class TestUplinkDown(AlertsTestCase):
+    def test_fires_when_uplink_port_down(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "uplink"}])
+        set_link_state(dev_id, "Gi1/0/1", device_count=0, state="down")
+        findings = alerts.r_uplink_down({})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].device_id, dev_id)
+
+    def test_trunk_role_also_covered(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/2", "role": "trunk"}])
+        set_link_state(dev_id, "Gi1/0/2", device_count=0, state="down")
+        findings = alerts.r_uplink_down({})
+        self.assertEqual(len(findings), 1)
+
+    def test_up_uplink_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "uplink"}])
+        set_link_state(dev_id, "Gi1/0/1", device_count=0, state="up")
+        self.assertEqual(alerts.r_uplink_down({}), [])
+
+    def test_non_uplink_down_port_ignored(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/9", "role": "access-user"}])
+        set_link_state(dev_id, "Gi1/0/9", device_count=0, state="down")
+        self.assertEqual(alerts.r_uplink_down({}), [])
+
+    def test_auto_resolves_when_uplink_recovers(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "uplink"}])
+        set_link_state(dev_id, "Gi1/0/1", device_count=0, state="down")
+        alerts.evaluate_all()
+        self.assertEqual(db.query_one(
+            "SELECT COUNT(*) c FROM alerts WHERE rule_key='uplink_down' "
+            "AND status='active'")["c"], 1)
+        db.execute("UPDATE link_state SET state='up' WHERE device_id=?", (dev_id,))
+        alerts.evaluate_all()
+        row = db.query_one("SELECT status FROM alerts WHERE rule_key='uplink_down'")
+        self.assertEqual(row["status"], "resolved")
+
+
+class TestMacFlappingLoop(AlertsTestCase):
+    def test_fires_when_mac_seen_on_two_access_ports(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "access-user"},
+                            {"name": "Gi1/0/2", "role": "access-user"}])
+        now = db.now()
+        set_endpoint(dev_id, "Gi1/0/1", "aaaa.bbbb.cccc", now)
+        set_endpoint(dev_id, "Gi1/0/2", "aaaa.bbbb.cccc", now)
+        findings = alerts.r_mac_flapping_loop({"window_minutes": 10})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(set(findings[0].context["interfaces"]), {"Gi1/0/1", "Gi1/0/2"})
+
+    def test_single_interface_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "access-user"}])
+        set_endpoint(dev_id, "Gi1/0/1", "aaaa.bbbb.cccc", db.now())
+        self.assertEqual(alerts.r_mac_flapping_loop({"window_minutes": 10}), [])
+
+    def test_exempt_role_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "trunk"},
+                            {"name": "Gi1/0/2", "role": "uplink"}])
+        now = db.now()
+        set_endpoint(dev_id, "Gi1/0/1", "aaaa.bbbb.cccc", now)
+        set_endpoint(dev_id, "Gi1/0/2", "aaaa.bbbb.cccc", now)
+        self.assertEqual(alerts.r_mac_flapping_loop({"window_minutes": 10}), [])
+
+    def test_mixed_exempt_and_access_needs_two_suspicious_ports(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "trunk"},
+                            {"name": "Gi1/0/2", "role": "access-user"}])
+        now = db.now()
+        set_endpoint(dev_id, "Gi1/0/1", "aaaa.bbbb.cccc", now)
+        set_endpoint(dev_id, "Gi1/0/2", "aaaa.bbbb.cccc", now)
+        self.assertEqual(alerts.r_mac_flapping_loop({"window_minutes": 10}), [])
+
+    def test_old_endpoint_outside_window_ignored(self):
+        dev_id = make_device("SW1")
+        set_intent(dev_id, [{"name": "Gi1/0/1", "role": "access-user"},
+                            {"name": "Gi1/0/2", "role": "access-user"}])
+        now = db.now()
+        set_endpoint(dev_id, "Gi1/0/1", "aaaa.bbbb.cccc", now - 3600)
+        set_endpoint(dev_id, "Gi1/0/2", "aaaa.bbbb.cccc", now)
+        self.assertEqual(alerts.r_mac_flapping_loop({"window_minutes": 10}), [])
+
+
+class TestHardwareHealthAlerts(AlertsTestCase):
+    def test_high_cpu_fires_above_threshold(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, cpu_5m=95)
+        findings = alerts.r_high_cpu({"threshold_pct": 85})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].context["cpu_5m"], 95)
+
+    def test_high_cpu_below_threshold_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, cpu_5m=40)
+        self.assertEqual(alerts.r_high_cpu({"threshold_pct": 85}), [])
+
+    def test_high_cpu_uses_latest_sample(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, cpu_5m=95, ts=db.now() - 100)
+        set_health(dev_id, cpu_5m=10, ts=db.now())
+        self.assertEqual(alerts.r_high_cpu({"threshold_pct": 85}), [])
+
+    def test_no_health_data_does_not_fire(self):
+        make_device("SW1")
+        self.assertEqual(alerts.r_high_cpu({"threshold_pct": 85}), [])
+
+    def test_high_memory_fires_above_threshold(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, mem_used_pct=96)
+        findings = alerts.r_high_memory({"threshold_pct": 90})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].device_id, dev_id)
+
+    def test_high_memory_below_threshold_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, mem_used_pct=50)
+        self.assertEqual(alerts.r_high_memory({"threshold_pct": 90}), [])
+
+    def test_high_temperature_fires_above_threshold(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, temp_celsius=80)
+        findings = alerts.r_high_temperature({"threshold_c": 70})
+        self.assertEqual(len(findings), 1)
+
+    def test_high_temperature_missing_sensor_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, temp_celsius=None)
+        self.assertEqual(alerts.r_high_temperature({"threshold_c": 70}), [])
+
+    def test_high_cpu_auto_resolves_on_next_sample(self):
+        dev_id = make_device("SW1")
+        set_health(dev_id, cpu_5m=95)
+        alerts.evaluate_all()
+        self.assertEqual(db.query_one(
+            "SELECT COUNT(*) c FROM alerts WHERE rule_key='high_cpu' "
+            "AND status='active'")["c"], 1)
+        set_health(dev_id, cpu_5m=10)
+        alerts.evaluate_all()
+        row = db.query_one("SELECT status FROM alerts WHERE rule_key='high_cpu'")
+        self.assertEqual(row["status"], "resolved")
+
+
+class TestSfpAlerts(AlertsTestCase):
+    def test_low_rx_power_fires(self):
+        dev_id = make_device("SW1")
+        set_transceiver(dev_id, "Gi1/0/1", rx_dbm=-20.0)
+        findings = alerts.r_sfp_rx_power_low({"threshold_dbm": -15})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].device_id, dev_id)
+
+    def test_healthy_rx_power_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_transceiver(dev_id, "Gi1/0/1", rx_dbm=-5.0)
+        self.assertEqual(alerts.r_sfp_rx_power_low({"threshold_dbm": -15}), [])
+
+    def test_missing_rx_power_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_transceiver(dev_id, "Gi1/0/1", rx_dbm=None)
+        self.assertEqual(alerts.r_sfp_rx_power_low({"threshold_dbm": -15}), [])
+
+    def test_overheating_fires(self):
+        dev_id = make_device("SW1")
+        set_transceiver(dev_id, "Gi1/0/1", temp_c=85.0)
+        findings = alerts.r_sfp_overheating({"threshold_c": 70})
+        self.assertEqual(len(findings), 1)
+
+    def test_normal_temp_does_not_fire(self):
+        dev_id = make_device("SW1")
+        set_transceiver(dev_id, "Gi1/0/1", temp_c=30.0)
+        self.assertEqual(alerts.r_sfp_overheating({"threshold_c": 70}), [])
+
+
+class TestIosVersionMismatch(AlertsTestCase):
+    def test_no_reference_set_means_no_findings(self):
+        dev_id = make_device("SW1")
+        db.execute("UPDATE devices SET ios_version='15.2(7)E3' WHERE id=?", (dev_id,))
+        self.assertEqual(alerts.r_ios_version_mismatch({}), [])
+
+    def test_mismatched_version_fires(self):
+        dev_id = make_device("SW1")
+        db.execute("UPDATE devices SET ios_version='15.2(7)E3' WHERE id=?", (dev_id,))
+        db.set_setting("ios_reference_version", "17.9.4a")
+        findings = alerts.r_ios_version_mismatch({})
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].device_id, dev_id)
+
+    def test_matching_version_does_not_fire(self):
+        dev_id = make_device("SW1")
+        db.execute("UPDATE devices SET ios_version='17.9.4a' WHERE id=?", (dev_id,))
+        db.set_setting("ios_reference_version", "17.9.4a")
+        self.assertEqual(alerts.r_ios_version_mismatch({}), [])
+
+    def test_device_without_version_ignored(self):
+        dev_id = make_device("SW1")
+        db.execute("UPDATE devices SET ios_version='' WHERE id=?", (dev_id,))
+        db.set_setting("ios_reference_version", "17.9.4a")
+        self.assertEqual(alerts.r_ios_version_mismatch({}), [])
 
 
 if __name__ == "__main__":

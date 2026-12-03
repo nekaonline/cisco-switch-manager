@@ -92,21 +92,26 @@ class TestRetentionCleanup(SchedulerTestCase):
     def test_cleanup_calls_prune_with_configured_days(self):
         db.set_setting("link_history_days", 10)
         with patch("app.scheduler.telemetry.prune", return_value=0) as p1, \
-                patch("app.scheduler.telemetry.prune_traffic", return_value=0) as p2:
+                patch("app.scheduler.telemetry.prune_traffic", return_value=0) as p2, \
+                patch("app.scheduler.telemetry.prune_health", return_value=0) as p3:
             scheduler._run_retention_cleanup()
         p1.assert_called_once_with(10)
         p2.assert_called_once_with(10)
+        p3.assert_called_once_with(10)
 
-    def test_traffic_retention_capped_at_30_days(self):
+    def test_traffic_and_health_retention_capped_at_30_days(self):
         db.set_setting("link_history_days", 365)
         with patch("app.scheduler.telemetry.prune", return_value=0), \
-                patch("app.scheduler.telemetry.prune_traffic", return_value=0) as p2:
+                patch("app.scheduler.telemetry.prune_traffic", return_value=0) as p2, \
+                patch("app.scheduler.telemetry.prune_health", return_value=0) as p3:
             scheduler._run_retention_cleanup()
         p2.assert_called_once_with(30)
+        p3.assert_called_once_with(30)
 
     def test_updates_last_run_setting(self):
         with patch("app.scheduler.telemetry.prune", return_value=0), \
-                patch("app.scheduler.telemetry.prune_traffic", return_value=0):
+                patch("app.scheduler.telemetry.prune_traffic", return_value=0), \
+                patch("app.scheduler.telemetry.prune_health", return_value=0):
             scheduler._run_retention_cleanup()
         self.assertGreater(int(db.get_setting("retention_cleanup_last_run", 0)), 0)
 

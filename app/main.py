@@ -366,12 +366,49 @@ def api_meta(request: Request) -> dict[str, Any]:
     }
 
 
+def _trunk_compliance() -> dict[int, dict[str, Any]]:
+    """برای هر دستگاه بررسی می‌کند پورت‌هایی که طبق نقشه توپولوژی واقعی به یک
+    سوئیچ دیگر متصل‌اند، در مدل نیت با نقش trunk/uplink تعریف شده باشند یا نه."""
+    intents_by_device: dict[int, dict[str, dict]] = {}
+    for row in db.query("SELECT device_id, payload FROM intents"):
+        try:
+            intent = json.loads(row["payload"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        ports = {p.get("name"): p for p in
+                (intent.get("interfaces", {}) or {}).get("list", []) or [] if p.get("name")}
+        intents_by_device[row["device_id"]] = ports
+
+    result: dict[int, dict[str, Any]] = {}
+    links = db.query(
+        "SELECT device_id, local_interface, neighbor_name FROM topology_links "
+        "WHERE neighbor_device_id IS NOT NULL")
+    for link in links:
+        ports = intents_by_device.get(link["device_id"], {})
+        role = (ports.get(link["local_interface"]) or {}).get("role", "")
+        entry = result.setdefault(link["device_id"], {"trunk_ok": True, "non_compliant": []})
+        if role not in ("trunk", "uplink"):
+            entry["trunk_ok"] = False
+            entry["non_compliant"].append({
+                "interface": link["local_interface"],
+                "neighbor": link["neighbor_name"],
+                "role": role or "نامشخص"})
+    return result
+
+
 # ================================================================ دستگاه‌ها
 @app.get("/api/devices")
 def api_devices(request: Request) -> dict[str, Any]:
     guard(request)
     rows = db.query("SELECT * FROM devices ORDER BY name COLLATE NOCASE")
-    return {"items": [public_device(dict(r)) for r in rows]}
+    compliance = _trunk_compliance()
+    items = []
+    for r in rows:
+        d = public_device(dict(r))
+        c = compliance.get(d["id"])
+        d["trunk_ok"] = c["trunk_ok"] if c else None
+        items.append(d)
+    return {"items": items}
 
 
 @app.post("/api/devices")
@@ -1454,6 +1491,25 @@ def api_traffic_history(device_id: int, request: Request, interface: str,
             "points": telemetry.traffic_history(device_id, iface, since)}
 
 
+@app.get("/api/devices/{device_id}/health")
+def api_device_health(device_id: int, request: Request, hours: int = 24) -> dict[str, Any]:
+    """آخرین و سابقه سلامت سخت‌افزار (CPU، حافظه، دما) یک دستگاه."""
+    guard(request)
+    get_device(device_id)
+    hours = max(1, min(hours, 24 * 30))
+    since = db.now() - hours * 3600
+    return {"hours": hours, "latest": telemetry.latest_health(device_id),
+            "history": telemetry.health_history(device_id, since)}
+
+
+@app.get("/api/devices/{device_id}/transceivers")
+def api_device_transceivers(device_id: int, request: Request) -> dict[str, Any]:
+    """آخرین وضعیت DOM فرستنده‌گیرنده‌های نوری (SFP) یک دستگاه."""
+    guard(request)
+    get_device(device_id)
+    return {"items": telemetry.transceiver_list(device_id)}
+
+
 @app.get("/api/telemetry/schedule")
 def api_telemetry_schedule(request: Request) -> dict[str, Any]:
     guard(request)
@@ -1509,6 +1565,64 @@ def api_topology(request: Request) -> dict[str, Any]:
     edges.extend(by_device_pair.values())
     nodes.extend(external_nodes.values())
     return {"nodes": nodes, "edges": edges}
+
+
+# ============================================================ گزارش‌های مدیریتی
+@app.get("/api/reports/trunk-compliance")
+def api_report_trunk_compliance(request: Request) -> dict[str, Any]:
+    """گزارش انطباق پورت‌های متصل بین سوئیچ‌ها با نقش trunk/uplink."""
+    guard(request)
+    compliance = _trunk_compliance()
+    devices = db.rows_to_list(
+        db.query("SELECT id, name FROM devices ORDER BY name COLLATE NOCASE"))
+    items = []
+    for d in devices:
+        c = compliance.get(d["id"])
+        if not c:
+            continue
+        items.append({"device_id": d["id"], "device_name": d["name"],
+                      "trunk_ok": c["trunk_ok"], "non_compliant": c["non_compliant"]})
+    items.sort(key=lambda x: (x["trunk_ok"], x["device_name"]))
+    return {"total": len(items),
+            "non_compliant_count": sum(1 for i in items if not i["trunk_ok"]),
+            "items": items}
+
+
+@app.get("/api/reports/firmware")
+def api_report_firmware(request: Request) -> dict[str, Any]:
+    """گزارش موجودی نسخه IOS/firmware دستگاه‌ها و یکسانی با نسخه مرجع."""
+    guard(request)
+    rows = db.rows_to_list(db.query(
+        "SELECT id, name, ios_version FROM devices WHERE host != '' "
+        "ORDER BY name COLLATE NOCASE"))
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        version = r["ios_version"] or "نامشخص"
+        groups.setdefault(version, []).append({"device_id": r["id"], "device_name": r["name"]})
+    reference = db.get_setting("ios_reference_version", "")
+    items = [{"version": v, "count": len(devs), "devices": devs,
+             "is_reference": bool(reference) and v == reference}
+            for v, devs in groups.items()]
+    items.sort(key=lambda x: -x["count"])
+    return {"reference_version": reference, "distinct_versions": len(items), "items": items}
+
+
+@app.get("/api/reports/hardware-health")
+def api_report_hardware_health(request: Request) -> dict[str, Any]:
+    """گزارش آخرین وضعیت CPU، حافظه و دمای همه دستگاه‌های دارای داده سلامت."""
+    guard(request)
+    devices = db.rows_to_list(
+        db.query("SELECT id, name FROM devices ORDER BY name COLLATE NOCASE"))
+    items = []
+    for d in devices:
+        health = telemetry.latest_health(d["id"])
+        if not health:
+            continue
+        items.append({"device_id": d["id"], "device_name": d["name"],
+                      "cpu_5m": health["cpu_5m"], "mem_used_pct": health["mem_used_pct"],
+                      "temp_celsius": health["temp_celsius"], "ts": health["ts"]})
+    items.sort(key=lambda x: -x["cpu_5m"])
+    return {"items": items}
 
 
 # ====================================================== پیکربندی طلایی
@@ -1678,6 +1792,8 @@ SETTING_KEYS = {
     # پایش خودکار ترافیک پورت و توپولوژی
     "telemetry_auto_enabled": False,
     "telemetry_auto_interval_minutes": 15,
+    # مدیریت نسخه IOS/firmware
+    "ios_reference_version": "",
 }
 
 

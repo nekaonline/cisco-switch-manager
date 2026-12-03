@@ -192,6 +192,10 @@ SHOW_COMMANDS = {
     "cdp": "show cdp neighbors detail",
     "port_security": "show port-security",
     "interfaces": "show interfaces",
+    "cpu": "show processes cpu",
+    "memory": "show memory statistics",
+    "environment": "show env all",
+    "transceivers": "show interfaces transceiver",
 }
 
 
@@ -262,11 +266,14 @@ def ingest(device_id: int, outputs: dict[str, str],
     psec_count = _ingest_port_security(device_id, outputs.get("port_security", ""))
     traffic_count = _ingest_interface_traffic(device_id, outputs.get("interfaces", ""))
     topology_count = _ingest_topology(device_id, outputs.get("cdp", ""))
+    health_logged = _ingest_health(device_id, outputs)
+    trans_count = _ingest_transceivers(device_id, outputs.get("transceivers", ""))
 
     return {"ports": len(rows), "events": events, "endpoints": seen_now,
             "up": sum(1 for r in rows if r["status"] == "connected"),
             "port_security_rows": psec_count, "traffic_rows": traffic_count,
-            "topology_links": topology_count}
+            "topology_links": topology_count, "health_logged": health_logged,
+            "transceiver_rows": trans_count}
 
 
 def _ingest_port_security(device_id: int, raw: str) -> int:
@@ -370,6 +377,73 @@ def _ingest_topology(device_id: int, raw: str) -> int:
              V.expand_interface_abbrev(n.get("remote_port", "")), n.get("platform", ""), now))
         count += 1
     return count
+
+
+def _ingest_health(device_id: int, outputs: dict[str, str]) -> bool:
+    """ثبت یک نمونه سلامت سخت‌افزار (CPU، حافظه، دما) در صورت دریافت هرکدام."""
+    cpu = dev.parse_cpu_utilization(outputs.get("cpu", ""))
+    mem = dev.parse_memory_statistics(outputs.get("memory", ""))
+    temp = dev.parse_environment_temperature(outputs.get("environment", ""))
+    if cpu is None and mem is None and temp is None:
+        return False
+    db.execute(
+        "INSERT INTO device_health(device_id, cpu_5s, cpu_1m, cpu_5m, mem_used_pct, "
+        "temp_celsius, ts) VALUES(?,?,?,?,?,?,?)",
+        (device_id, (cpu or {}).get("five_sec", 0), (cpu or {}).get("one_min", 0),
+         (cpu or {}).get("five_min", 0), (mem or {}).get("used_pct", 0), temp, db.now()))
+    return True
+
+
+def latest_health(device_id: int) -> dict[str, Any] | None:
+    row = db.query_one(
+        "SELECT * FROM device_health WHERE device_id=? ORDER BY ts DESC, id DESC LIMIT 1",
+        (device_id,))
+    return dict(row) if row else None
+
+
+def health_history(device_id: int, since: int, limit: int = 500) -> list[dict[str, Any]]:
+    rows = db.query(
+        "SELECT ts, cpu_5s, cpu_1m, cpu_5m, mem_used_pct, temp_celsius FROM device_health "
+        "WHERE device_id=? AND ts >= ? ORDER BY ts ASC LIMIT ?", (device_id, since, limit))
+    return db.rows_to_list(rows)
+
+
+def prune_health(days: int = 30) -> int:
+    cutoff = db.now() - days * 86400
+    before = db.query_one("SELECT COUNT(*) c FROM device_health WHERE ts < ?", (cutoff,))
+    db.execute("DELETE FROM device_health WHERE ts < ?", (cutoff,))
+    return before["c"] if before else 0
+
+
+def _ingest_transceivers(device_id: int, raw: str) -> int:
+    """ذخیره آخرین وضعیت DOM فرستنده‌گیرنده‌های نوری (SFP) هر پورت.
+
+    فقط وقتی خروجی واقعی دریافت شده جدول به‌روزرسانی می‌شود؛ در غیر این صورت
+    مقادیر قبلی دست‌نخورده می‌مانند (مشابه الگوی _ingest_port_security).
+    """
+    if not raw:
+        return 0
+    rows = dev.parse_transceivers(raw)
+    now = db.now()
+    db.execute("DELETE FROM transceiver_state WHERE device_id=?", (device_id,))
+    count = 0
+    for row in rows:
+        if not row["present"]:
+            continue
+        iface = V.expand_interface_abbrev(row["port"])
+        db.execute(
+            "INSERT INTO transceiver_state(device_id, interface, present, temp_c, "
+            "voltage, current_ma, tx_dbm, rx_dbm, updated_at) VALUES(?,?,1,?,?,?,?,?,?)",
+            (device_id, iface, row["temp_c"], row["voltage"], row["current_ma"],
+             row["tx_dbm"], row["rx_dbm"], now))
+        count += 1
+    return count
+
+
+def transceiver_list(device_id: int) -> list[dict[str, Any]]:
+    rows = db.query(
+        "SELECT * FROM transceiver_state WHERE device_id=? ORDER BY interface", (device_id,))
+    return db.rows_to_list(rows)
 
 
 def _upsert_endpoint(device_id: int, iface: str, info: dict[str, Any],

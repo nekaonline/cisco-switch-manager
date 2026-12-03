@@ -299,6 +299,72 @@ _IN_BYTES_RE = re.compile(r"packets input, (\d+) bytes")
 _OUT_BYTES_RE = re.compile(r"packets output, (\d+) bytes")
 
 
+_CPU_RE = re.compile(
+    r"CPU utilization for five seconds:\s*(\d+)%/\d+%;\s*"
+    r"one minute:\s*(\d+)%;\s*five minutes:\s*(\d+)%")
+
+
+def parse_cpu_utilization(text: str) -> dict[str, int] | None:
+    """تحلیل «show processes cpu» — نرخ اشغال پردازنده."""
+    m = _CPU_RE.search(text or "")
+    if not m:
+        return None
+    return {"five_sec": int(m.group(1)), "one_min": int(m.group(2)), "five_min": int(m.group(3))}
+
+
+_MEM_RE = re.compile(r"^\s*Processor\s+\S+\s+(\d+)\s+(\d+)\s+(\d+)", re.M)
+
+
+def parse_memory_statistics(text: str) -> dict[str, int] | None:
+    """تحلیل «show memory statistics» — ردیف Processor (مجموع/استفاده‌شده/آزاد)."""
+    m = _MEM_RE.search(text or "")
+    if not m:
+        return None
+    total, used, free = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if total <= 0:
+        return None
+    return {"total": total, "used": used, "free": free,
+            "used_pct": round(used / total * 100)}
+
+
+# دما روی پلتفرم‌های مختلف سیسکو با قالب‌های متفاوت گزارش می‌شود؛ این دو الگو
+# رایج‌ترین قالب‌های «show environment»/«show env all»/«show env temperature»
+# را پوشش می‌دهند. اگر چند حسگر دما وجود داشته باشد، داغ‌ترین مقدار برگردانده
+# می‌شود (محافظه‌کارانه‌ترین حالت برای هشداردهی).
+_TEMP_VALUE_RE = re.compile(r"Temperature Value:\s*(\d+)\s*Degree", re.I)
+_TEMP_TABLE_RE = re.compile(r"Temp:?\s*\S*\s+\S+\s+\S+\s+(\d+)C\b", re.I)
+
+
+def parse_environment_temperature(text: str) -> int | None:
+    """تحلیل خروجی دما؛ بیشینه مقدار یافت‌شده در همه حسگرها برگردانده می‌شود."""
+    text = text or ""
+    values = [int(x) for x in _TEMP_VALUE_RE.findall(text)]
+    values += [int(x) for x in _TEMP_TABLE_RE.findall(text)]
+    return max(values) if values else None
+
+
+_TRANSCEIVER_RE = re.compile(
+    r"^(\S+)\s+([\d.]+|N/A)\s+([\d.]+|N/A)\s+([\d.]+|N/A)\s+"
+    r"(-?[\d.]+|N/A)\s+(-?[\d.]+|N/A)\s*$", re.M)
+
+
+def parse_transceivers(text: str) -> list[dict[str, Any]]:
+    """تحلیل «show interfaces transceiver» — دمای SFP، ولتاژ، جریان و توان نوری."""
+    out = []
+    for m in _TRANSCEIVER_RE.finditer(text or ""):
+        port, temp, volt, cur, tx, rx = m.groups()
+        present = temp != "N/A"
+        out.append({
+            "port": port, "present": present,
+            "temp_c": float(temp) if present else None,
+            "voltage": float(volt) if volt != "N/A" else None,
+            "current_ma": float(cur) if cur != "N/A" else None,
+            "tx_dbm": float(tx) if tx != "N/A" else None,
+            "rx_dbm": float(rx) if rx != "N/A" else None,
+        })
+    return out
+
+
 def parse_interface_traffic(text: str) -> list[dict[str, Any]]:
     """تحلیل «show interfaces» برای نرخ و حجم ترافیک هر پورت."""
     rows: list[dict[str, Any]] = []

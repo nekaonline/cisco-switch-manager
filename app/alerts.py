@@ -37,6 +37,7 @@ SEVERITY_FA = {"critical": "بحرانی", "high": "بالا", "medium": "متو
 CATEGORY_FA = {
     "link": "سلامت لینک", "device": "دسترس‌پذیری دستگاه", "security": "امنیت",
     "auth": "احراز هویت", "backup": "پشتیبان‌گیری", "config": "یکپارچگی پیکربندی",
+    "hardware": "سلامت سخت‌افزار",
 }
 
 # نقش‌های فنی پورت که ذاتاً یا به‌عمد چند دستگاه پشت آن‌ها وجود دارد و باید از
@@ -470,6 +471,238 @@ def _auto_disable_port(finding: Finding) -> None:
         finding.context["auto_disabled"] = True
     except (dev.DeviceError, V.ValidationError) as exc:
         finding.detail += f" (تلاش برای غیرفعال‌سازی خودکار ناموفق بود: {exc})"
+
+
+@rule(
+    "uplink_down", "قطعی پورت آپلینک",
+    "یک پورت با نقش ترانک/آپلینک که باید روشن باشد در وضعیت پایین است — "
+    "ممکن است یک سوئیچ یا بخشی از شبکه قطع شده باشد.",
+    "link", "critical")
+def r_uplink_down(_params: dict) -> list[Finding]:
+    out: list[Finding] = []
+    for intent_row in db.query(
+            "SELECT i.device_id, i.payload, d.name AS device_name "
+            "FROM intents i JOIN devices d ON d.id = i.device_id"):
+        try:
+            intent = json.loads(intent_row["payload"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        ports = (intent.get("interfaces", {}) or {}).get("list", []) or []
+        uplink_ifaces = {p["name"] for p in ports
+                         if p.get("name") and p.get("role") in ("uplink", "trunk")
+                         and p.get("enabled", True)}
+        if not uplink_ifaces:
+            continue
+        link_rows = db.query(
+            "SELECT interface, state FROM link_state WHERE device_id=?",
+            (intent_row["device_id"],))
+        for r in link_rows:
+            if r["interface"] not in uplink_ifaces or r["state"] == "up":
+                continue
+            out.append(Finding(
+                fingerprint=f"uplink_down:{intent_row['device_id']}:{r['interface']}",
+                title=f"پورت آپلینک {_safe_iface(r['interface'])} قطع است",
+                detail=(f"پورت آپلینک/ترانک {r['interface']} دستگاه «{intent_row['device_name']}» "
+                       f"در وضعیت {r['state']} است؛ ممکن است اتصال به سوئیچ بالادست یا "
+                       f"بخشی از شبکه قطع شده باشد."),
+                device_id=intent_row["device_id"],
+                context={"interface": r["interface"], "state": r["state"]}))
+    return out
+
+
+@rule(
+    "mac_flapping_loop", "احتمال حلقه در شبکه (جابه‌جایی MAC بین پورت‌ها)",
+    "یک آدرس MAC هم‌زمان روی چند پورت دسترسی این دستگاه دیده شده — نشانه"
+    " کلاسیک وجود یک حلقه فیزیکی در شبکه (مثلاً دو سر یک کابل که به‌اشتباه به"
+    " دو پورت وصل شده) یا جعل/جابه‌جایی مشکوک آدرس MAC.",
+    "link", "critical",
+    params={"window_minutes": {"label": "بازه بررسی", "unit": "دقیقه", "type": "int",
+                               "min": 2, "max": 1440, "default": 10}})
+def r_mac_flapping_loop(params: dict) -> list[Finding]:
+    window = V.integer(params.get("window_minutes", 10), "بازه", 2, 1440, 10)
+    since = db.now() - window * 60
+    out: list[Finding] = []
+    intents_by_device: dict[int, tuple[dict, str]] = {}
+    for intent_row in db.query(
+            "SELECT i.device_id, i.payload, d.name AS device_name "
+            "FROM intents i JOIN devices d ON d.id = i.device_id"):
+        try:
+            intent = json.loads(intent_row["payload"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        ports = {p.get("name"): p for p in
+                (intent.get("interfaces", {}) or {}).get("list", []) or [] if p.get("name")}
+        intents_by_device[intent_row["device_id"]] = (ports, intent_row["device_name"])
+
+    rows = db.query(
+        "SELECT device_id, mac, GROUP_CONCAT(DISTINCT interface) ifaces, "
+        "COUNT(DISTINCT interface) c FROM endpoints "
+        "WHERE last_seen > ? AND mac != '' GROUP BY device_id, mac HAVING c > 1",
+        (since,))
+    for r in rows:
+        ports, device_name = intents_by_device.get(r["device_id"], ({}, ""))
+        ifaces = [i for i in (r["ifaces"] or "").split(",") if i]
+        suspicious = [i for i in ifaces
+                     if (ports.get(i) or {}).get("role", "access-user") not in FANOUT_EXEMPT_ROLES]
+        if len(suspicious) < 2:
+            continue
+        out.append(Finding(
+            fingerprint=f"mac_flapping_loop:{r['device_id']}:{r['mac']}",
+            title=f"احتمال حلقه — MAC {r['mac']} روی چند پورت دیده شد",
+            detail=(f"آدرس MAC {r['mac']} روی دستگاه «{device_name}» هم‌زمان روی پورت‌های "
+                   f"{'، '.join(_safe_iface(i) for i in suspicious)} دیده شده؛ این الگوی "
+                   f"کلاسیک وجود یک حلقه شبکه یا جابه‌جایی مشکوک دستگاه است."),
+            device_id=r["device_id"],
+            context={"mac": r["mac"], "interfaces": suspicious}))
+    return out
+
+
+@rule(
+    "high_cpu", "اشغال بالای پردازنده (CPU)",
+    "میانگین پنج‌دقیقه‌ای اشغال CPU دستگاه از آستانه مجاز بیشتر است — می‌تواند"
+    " نشانه بار غیرعادی، حمله یا نیاز به ارتقای سخت‌افزار باشد.",
+    "hardware", "high",
+    params={"threshold_pct": {"label": "آستانه اشغال CPU", "unit": "درصد", "type": "int",
+                              "min": 50, "max": 100, "default": 85}})
+def r_high_cpu(params: dict) -> list[Finding]:
+    threshold = V.integer(params.get("threshold_pct", 85), "آستانه", 50, 100, 85)
+    out: list[Finding] = []
+    for d in db.query("SELECT id, name FROM devices"):
+        row = db.query_one(
+            "SELECT cpu_5m, ts FROM device_health WHERE device_id=? "
+            "ORDER BY ts DESC, id DESC LIMIT 1", (d["id"],))
+        if not row or row["cpu_5m"] < threshold:
+            continue
+        out.append(Finding(
+            fingerprint=f"high_cpu:{d['id']}",
+            title=f"اشغال بالای CPU روی «{d['name']}»",
+            detail=(f"میانگین پنج‌دقیقه‌ای اشغال پردازنده {row['cpu_5m']}٪ است؛ بیشتر از "
+                   f"آستانه {threshold}٪."),
+            device_id=d["id"], context={"cpu_5m": row["cpu_5m"], "threshold": threshold}))
+    return out
+
+
+@rule(
+    "high_memory", "اشغال بالای حافظه",
+    "درصد استفاده از حافظه Processor دستگاه از آستانه مجاز بیشتر است.",
+    "hardware", "medium",
+    params={"threshold_pct": {"label": "آستانه اشغال حافظه", "unit": "درصد", "type": "int",
+                              "min": 50, "max": 100, "default": 90}})
+def r_high_memory(params: dict) -> list[Finding]:
+    threshold = V.integer(params.get("threshold_pct", 90), "آستانه", 50, 100, 90)
+    out: list[Finding] = []
+    for d in db.query("SELECT id, name FROM devices"):
+        row = db.query_one(
+            "SELECT mem_used_pct FROM device_health WHERE device_id=? AND mem_used_pct > 0 "
+            "ORDER BY ts DESC, id DESC LIMIT 1", (d["id"],))
+        if not row or row["mem_used_pct"] < threshold:
+            continue
+        out.append(Finding(
+            fingerprint=f"high_memory:{d['id']}",
+            title=f"اشغال بالای حافظه روی «{d['name']}»",
+            detail=(f"میزان استفاده از حافظه {row['mem_used_pct']}٪ است؛ بیشتر از "
+                   f"آستانه {threshold}٪."),
+            device_id=d["id"],
+            context={"mem_used_pct": row["mem_used_pct"], "threshold": threshold}))
+    return out
+
+
+@rule(
+    "high_temperature", "دمای بالای دستگاه",
+    "دمای گزارش‌شده توسط حسگرهای داخلی دستگاه از آستانه ایمن بیشتر است.",
+    "hardware", "high",
+    params={"threshold_c": {"label": "آستانه دما", "unit": "درجه سانتی‌گراد", "type": "int",
+                            "min": 40, "max": 95, "default": 70}})
+def r_high_temperature(params: dict) -> list[Finding]:
+    threshold = V.integer(params.get("threshold_c", 70), "آستانه", 40, 95, 70)
+    out: list[Finding] = []
+    for d in db.query("SELECT id, name FROM devices"):
+        row = db.query_one(
+            "SELECT temp_celsius FROM device_health WHERE device_id=? "
+            "AND temp_celsius IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1", (d["id"],))
+        if not row or row["temp_celsius"] < threshold:
+            continue
+        out.append(Finding(
+            fingerprint=f"high_temperature:{d['id']}",
+            title=f"دمای بالا روی «{d['name']}»",
+            detail=(f"دمای گزارش‌شده {row['temp_celsius']} درجه سانتی‌گراد است؛ بیشتر از "
+                   f"آستانه {threshold}."),
+            device_id=d["id"],
+            context={"temp_celsius": row["temp_celsius"], "threshold": threshold}))
+    return out
+
+
+@rule(
+    "sfp_rx_power_low", "توان دریافتی ضعیف فرستنده‌گیرنده نوری (SFP)",
+    "توان نوری دریافتی (Rx Power) یک SFP کمتر از آستانه هشدار است — نشانه"
+    " افت کیفیت فیبر، کانکتور کثیف یا نزدیک‌شدن به پایان عمر ماژول.",
+    "link", "medium",
+    params={"threshold_dbm": {"label": "آستانه توان دریافتی", "unit": "dBm", "type": "int",
+                              "min": -40, "max": 0, "default": -15}})
+def r_sfp_rx_power_low(params: dict) -> list[Finding]:
+    threshold = V.integer(params.get("threshold_dbm", -15), "آستانه", -40, 0, -15)
+    rows = db.query(
+        "SELECT ts.device_id, ts.interface, ts.rx_dbm, d.name AS device_name "
+        "FROM transceiver_state ts JOIN devices d ON d.id = ts.device_id "
+        "WHERE ts.rx_dbm IS NOT NULL AND ts.rx_dbm < ?", (threshold,))
+    return [
+        Finding(
+            fingerprint=f"sfp_rx_power_low:{r['device_id']}:{r['interface']}",
+            title=f"توان دریافتی ضعیف روی {_safe_iface(r['interface'])}",
+            detail=(f"توان نوری دریافتی پورت {r['interface']} دستگاه «{r['device_name']}» "
+                   f"برابر {r['rx_dbm']} dBm است؛ کمتر از آستانه {threshold} dBm. فیبر، "
+                   f"کانکتور یا خود ماژول SFP را بررسی کنید."),
+            device_id=r["device_id"],
+            context={"interface": r["interface"], "rx_dbm": r["rx_dbm"], "threshold": threshold})
+        for r in rows
+    ]
+
+
+@rule(
+    "sfp_overheating", "دمای بالای فرستنده‌گیرنده نوری (SFP)",
+    "دمای داخلی یک ماژول SFP از آستانه هشدار بیشتر است.",
+    "link", "medium",
+    params={"threshold_c": {"label": "آستانه دما", "unit": "درجه سانتی‌گراد", "type": "int",
+                            "min": 50, "max": 95, "default": 70}})
+def r_sfp_overheating(params: dict) -> list[Finding]:
+    threshold = V.integer(params.get("threshold_c", 70), "آستانه", 50, 95, 70)
+    rows = db.query(
+        "SELECT ts.device_id, ts.interface, ts.temp_c, d.name AS device_name "
+        "FROM transceiver_state ts JOIN devices d ON d.id = ts.device_id "
+        "WHERE ts.temp_c IS NOT NULL AND ts.temp_c > ?", (threshold,))
+    return [
+        Finding(
+            fingerprint=f"sfp_overheating:{r['device_id']}:{r['interface']}",
+            title=f"دمای بالای SFP روی {_safe_iface(r['interface'])}",
+            detail=(f"دمای ماژول SFP پورت {r['interface']} دستگاه «{r['device_name']}» "
+                   f"{r['temp_c']} درجه است؛ بیشتر از آستانه {threshold}."),
+            device_id=r["device_id"],
+            context={"interface": r["interface"], "temp_c": r["temp_c"], "threshold": threshold})
+        for r in rows
+    ]
+
+
+@rule(
+    "ios_version_mismatch", "عدم یکسانی نسخه IOS با نسخه مرجع",
+    "نسخه IOS این دستگاه با «نسخه مرجع» تعیین‌شده در تنظیمات یکسان نیست."
+    " این قاعده فقط زمانی فعال است که یک نسخه مرجع در تنظیمات مشخص شده باشد.",
+    "config", "low")
+def r_ios_version_mismatch(_params: dict) -> list[Finding]:
+    reference = (db.get_setting("ios_reference_version", "") or "").strip()
+    if not reference:
+        return []
+    rows = db.query(
+        "SELECT id, name, ios_version FROM devices WHERE host != '' AND ios_version != ''")
+    return [
+        Finding(
+            fingerprint=f"ios_version_mismatch:{r['id']}",
+            title=f"نسخه IOS متفاوت روی «{r['name']}»",
+            detail=(f"نسخه IOS این دستگاه «{r['ios_version']}» است، در حالی که نسخه مرجع "
+                   f"تنظیم‌شده «{reference}» است."),
+            device_id=r["id"],
+            context={"version": r["ios_version"], "reference": reference})
+        for r in rows if r["ios_version"] != reference
+    ]
 
 
 register_external(

@@ -393,6 +393,107 @@ class TestInterfaceTraffic(unittest.TestCase):
         self.assertEqual(result["traffic_rows"], 1)
 
 
+# ==================================================== سلامت سخت‌افزار
+CPU_SAMPLE = ("CPU utilization for five seconds: 8%/2%; one minute: 7%; "
+             "five minutes: 6%\n")
+MEMORY_SAMPLE = (
+    "                Head    Total(b)     Used(b)     Free(b)   Lowest(b)  Largest(b)\n"
+    "Processor   10A11AA0   521637412   123456789   398180623   390000000   380000000\n")
+TEMP_SAMPLE = "Temperature Value: 35 Degree Celsius\nTemperature State: GREEN\n"
+TRANSCEIVER_SAMPLE = (
+    "Port   (Celsius)    (Volts)  (mA)      (dBm)       (dBm)\n"
+    "------ -----------  -------  --------  ----------  ----------\n"
+    "Gi1/0/1    34.0         3.30     6.6       -2.3        -3.9\n"
+    "Gi1/0/2     N/A          N/A      N/A       N/A         N/A\n")
+
+
+class TestDeviceHealth(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init_db()
+        db.execute("INSERT INTO devices(name, host, port, username, created_at, "
+                   "updated_at) VALUES(?,?,?,?,?,?)",
+                   ("HealthDev", "10.0.0.12", 22, "n", db.now(), db.now()))
+        cls.device_id = db.query_one(
+            "SELECT id FROM devices WHERE name='HealthDev'")["id"]
+
+    def setUp(self):
+        db.execute("DELETE FROM device_health WHERE device_id=?", (self.device_id,))
+
+    def test_ingest_stores_cpu_memory_and_temperature(self):
+        logged = telemetry._ingest_health(
+            self.device_id, {"cpu": CPU_SAMPLE, "memory": MEMORY_SAMPLE, "environment": TEMP_SAMPLE})
+        self.assertTrue(logged)
+        latest = telemetry.latest_health(self.device_id)
+        self.assertEqual(latest["cpu_5m"], 6)
+        self.assertEqual(latest["mem_used_pct"], 24)
+        self.assertEqual(latest["temp_celsius"], 35)
+
+    def test_partial_data_still_logs_a_row(self):
+        logged = telemetry._ingest_health(self.device_id, {"cpu": CPU_SAMPLE})
+        self.assertTrue(logged)
+        latest = telemetry.latest_health(self.device_id)
+        self.assertEqual(latest["cpu_5m"], 6)
+        self.assertEqual(latest["mem_used_pct"], 0)
+        self.assertIsNone(latest["temp_celsius"])
+
+    def test_no_data_logs_nothing(self):
+        logged = telemetry._ingest_health(self.device_id, {})
+        self.assertFalse(logged)
+        self.assertIsNone(telemetry.latest_health(self.device_id))
+
+    def test_history_accumulates_multiple_samples(self):
+        telemetry._ingest_health(self.device_id, {"cpu": CPU_SAMPLE})
+        telemetry._ingest_health(self.device_id, {"cpu": CPU_SAMPLE})
+        history = telemetry.health_history(self.device_id, 0)
+        self.assertEqual(len(history), 2)
+
+    def test_prune_removes_old_samples(self):
+        old_ts = db.now() - 40 * 86400
+        db.execute("INSERT INTO device_health(device_id, cpu_5s, cpu_1m, cpu_5m, "
+                   "mem_used_pct, temp_celsius, ts) VALUES(?,0,0,0,0,0,?)",
+                   (self.device_id, old_ts))
+        telemetry._ingest_health(self.device_id, {"cpu": CPU_SAMPLE})
+        removed = telemetry.prune_health(30)
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(telemetry.health_history(self.device_id, 0)), 1)
+
+    def test_full_ingest_pipeline_logs_health(self):
+        result = telemetry.ingest(self.device_id, {"status": "", "cpu": CPU_SAMPLE})
+        self.assertTrue(result["health_logged"])
+
+
+class TestTransceiverIngest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init_db()
+        db.execute("INSERT INTO devices(name, host, port, username, created_at, "
+                   "updated_at) VALUES(?,?,?,?,?,?)",
+                   ("SfpDev", "10.0.0.13", 22, "n", db.now(), db.now()))
+        cls.device_id = db.query_one("SELECT id FROM devices WHERE name='SfpDev'")["id"]
+
+    def setUp(self):
+        db.execute("DELETE FROM transceiver_state WHERE device_id=?", (self.device_id,))
+
+    def test_ingest_stores_only_present_transceivers(self):
+        count = telemetry._ingest_transceivers(self.device_id, TRANSCEIVER_SAMPLE)
+        self.assertEqual(count, 1)
+        items = telemetry.transceiver_list(self.device_id)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["interface"], "GigabitEthernet1/0/1")
+        self.assertEqual(items[0]["rx_dbm"], -3.9)
+
+    def test_empty_output_does_not_wipe_existing_state(self):
+        telemetry._ingest_transceivers(self.device_id, TRANSCEIVER_SAMPLE)
+        telemetry._ingest_transceivers(self.device_id, "")
+        self.assertEqual(len(telemetry.transceiver_list(self.device_id)), 1)
+
+    def test_full_ingest_pipeline_records_transceivers(self):
+        result = telemetry.ingest(
+            self.device_id, {"status": "", "transceivers": TRANSCEIVER_SAMPLE})
+        self.assertEqual(result["transceiver_rows"], 1)
+
+
 # ==================================================== نقشه توپولوژی
 CDP_TOPOLOGY_OUT = """-------------------------
 Device ID: CoreSwitch.corp.local

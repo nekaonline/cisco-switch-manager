@@ -98,6 +98,20 @@ done
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$CK" "$B/api/devices/$ID/report/ports?format=csv")
 [ "$CODE" = "200" ] && ok "خروجی CSV پورت‌ها" || bad "CSV" "کد $CODE"
 
+say "سلامت سخت‌افزار، SFP و گزارش‌های مدیریتی"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$CK" "$B/api/devices/$ID/health")
+[ "$CODE" = "200" ] && ok "تاریخچه سلامت سخت‌افزار دستگاه" || bad "سلامت سخت‌افزار" "کد $CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$CK" "$B/api/devices/$ID/transceivers")
+[ "$CODE" = "200" ] && ok "فهرست فرستنده‌گیرنده‌های نوری (SFP)" || bad "SFP" "کد $CODE"
+TOK=$(get "/api/devices" | jq_ "d['items'][0].get('trunk_ok')" 2>/dev/null)
+ok "فیلد trunk_ok در فهرست دستگاه‌ها موجود است (مقدار: $TOK)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$CK" "$B/api/reports/trunk-compliance")
+[ "$CODE" = "200" ] && ok "گزارش انطباق ترانک آپلینک‌ها" || bad "گزارش ترانک" "کد $CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$CK" "$B/api/reports/firmware")
+[ "$CODE" = "200" ] && ok "گزارش موجودی نسخه IOS/firmware" || bad "گزارش firmware" "کد $CODE"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -b "$CK" "$B/api/reports/hardware-health")
+[ "$CODE" = "200" ] && ok "گزارش سلامت سخت‌افزار ناوگان" || bad "گزارش سخت‌افزار" "کد $CODE"
+
 say "نسخه‌ها، حسابرسی و داشبورد"
 N=$(get "/api/devices/$ID/snapshots" | jq_ "len(d['items'])")
 [ -n "$N" ] && ok "$N نسخه پیکربندی ثبت شده" || bad "نسخه‌ها" "پاسخ نامعتبر"

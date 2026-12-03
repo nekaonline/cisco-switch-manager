@@ -162,6 +162,9 @@ Views.devices = async () => {
       <td>${x.has_password ? '<span class="badge ok">ذخیره‌شده</span>'
       : '<span class="badge warn">ثبت نشده</span>'}</td>
       <td>${esc(x.site || '—')}</td>
+      <td>${x.trunk_ok === null ? '<span class="badge fs-s">—</span>'
+      : x.trunk_ok ? '<span class="badge ok">ترانک ✓</span>'
+      : '<span class="badge danger">ترانک نیست</span>'}</td>
       <td class="fs-s txt-3">${timeAgo(x.last_sync)}</td>
       <td class="row">
         <button class="btn sm" data-act="device-open" data-id="${x.id}">انتخاب</button>
@@ -177,8 +180,9 @@ Views.devices = async () => {
     <button class="btn sm primary" data-act="device-new">+ افزودن دستگاه</button></div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr>
       <th>نام</th><th>آدرس</th><th>پورت</th><th>کاربر</th><th>گذرواژه</th><th>سایت</th>
+      <th title="آیا پورت‌های متصل به سوئیچ‌های دیگر به‌صورت trunk/uplink تنظیم شده‌اند">ترانک آپلینک</th>
       <th>آخرین همگام‌سازی</th><th></th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="8" class="empty">دستگاهی ثبت نشده است</td></tr>'}</tbody>
+      <tbody>${rows || '<tr><td colspan="9" class="empty">دستگاهی ثبت نشده است</td></tr>'}</tbody>
     </table></div></div>`;
 };
 
@@ -836,6 +840,98 @@ function formatBps(n) {
   return fa(n) + ' bps';
 }
 
+/* ==================== سلامت سخت‌افزار و SFP ==================== */
+const HealthUI = { hours: 24 };
+
+Views.health = async () => {
+  if (!State.deviceId) return noDevice();
+  const dev = State.devices.find((d) => d.id === State.deviceId) || {};
+  const [healthData, sfpData] = await Promise.all([
+    apiTry(`/api/devices/${State.deviceId}/health?hours=${HealthUI.hours}`, {}, null),
+    apiTry(`/api/devices/${State.deviceId}/transceivers`, {}, null),
+  ]);
+  const latest = (healthData && healthData.latest) || null;
+  const history = (healthData && healthData.history) || [];
+  const sfps = (sfpData && sfpData.items) || [];
+
+  const kpis = `<div class="grid g4 mb">
+    <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#7aa2ff">${icon('activity', 22)}</div>
+      <div><div class="v">${latest ? `${fa(latest.cpu_5m)}٪` : '—'}</div><div class="l">اشغال CPU (۵ دقیقه)</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(139,92,246,.16);color:#c4b5fd">${icon('device', 22)}</div>
+      <div><div class="v">${latest ? `${fa(latest.mem_used_pct)}٪` : '—'}</div><div class="l">اشغال حافظه</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(245,158,11,.16);color:#fbbf24">${icon('monitor', 22)}</div>
+      <div><div class="v">${latest && latest.temp_celsius != null ? `${fa(latest.temp_celsius)}°C` : '—'}</div>
+        <div class="l">دمای دستگاه</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">${icon('topology', 22)}</div>
+      <div><div class="v">${fa(sfps.length)}</div><div class="l">فرستنده‌گیرنده نوری فعال</div></div></div>
+  </div>`;
+
+  return kpis + `
+  <div class="card"><div class="card-h"><h2>سلامت سخت‌افزار دستگاه</h2>
+    <div class="d">میانگین اشغال CPU، درصد استفاده از حافظه و دمای حسگرهای داخلی در طول زمان.</div>
+    <span class="sp"></span>
+    <select id="healthHoursSelect" style="max-width:150px">
+      ${[[6, '۶ ساعت اخیر'], [24, '۲۴ ساعت اخیر'], [168, '۷ روز اخیر'], [720, '۳۰ روز اخیر']]
+        .map(([v, t]) => `<option value="${v}" ${v === HealthUI.hours ? 'selected' : ''}>
+          ${esc(t)}</option>`).join('')}
+    </select>
+    <button class="btn sm primary" data-act="telemetry-collect"
+      ${dev.host ? '' : 'disabled title="این دستگاه آدرس شبکه ندارد"'}>📡 پایش اکنون</button></div>
+    ${!history.length ? `<div class="empty">هنوز نمونه سلامتی ثبت نشده است. «پایش اکنون» را
+      بزنید یا پایش خودکار را از تنظیمات فعال کنید.</div>` : `
+    ${metricChart(history, 'cpu_5m', '#7aa2ff', 'اشغال CPU (۵ دقیقه)', '٪', 100)}
+    <div class="mt"></div>
+    ${metricChart(history, 'mem_used_pct', '#c4b5fd', 'اشغال حافظه', '٪', 100)}
+    <div class="mt"></div>
+    ${metricChart(history, 'temp_celsius', '#fbbf24', 'دما', '°C')}`}
+  </div>
+
+  <div class="card"><div class="card-h"><h2>فرستنده‌گیرنده‌های نوری (SFP)</h2>
+    <div class="d">وضعیت DOM شامل دما، ولتاژ، جریان و توان نوری ارسال/دریافت هر پورت فیبر.</div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>پورت</th><th>دما (°C)</th><th>ولتاژ (V)</th><th>جریان (mA)</th>
+      <th>توان ارسال (dBm)</th><th>توان دریافت (dBm)</th><th>به‌روزرسانی</th>
+    </tr></thead><tbody>${sfps.map((t) => `<tr>
+      <td class="mono">${esc(shortName(t.interface))}</td>
+      <td class="mono">${t.temp_c != null ? fa(t.temp_c) : '—'}</td>
+      <td class="mono">${t.voltage != null ? fa(t.voltage) : '—'}</td>
+      <td class="mono">${t.current_ma != null ? fa(t.current_ma) : '—'}</td>
+      <td class="mono">${t.tx_dbm != null ? fa(t.tx_dbm) : '—'}</td>
+      <td class="mono">${t.rx_dbm != null ? fa(t.rx_dbm) : '—'}</td>
+      <td class="fs-s txt-3">${timeAgo(t.updated_at)}</td>
+    </tr>`).join('') || '<tr><td colspan="7" class="empty">فرستنده‌گیرنده نوری شناسایی نشد</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+};
+
+/** نمودار خطی یک معیار سلامت (CPU، حافظه یا دما) بر اساس نمونه‌های ذخیره‌شده. */
+function metricChart(points, key, color, label, unit, fixedMax) {
+  const vals = points.map((p) => p[key]).filter((v) => v !== null && v !== undefined);
+  if (!vals.length) return `<div class="empty">نمونه‌ای برای «${esc(label)}» ثبت نشده است.</div>`;
+  const w = 760, h = 160, pad = 34;
+  const maxV = fixedMax || Math.max(1, ...vals);
+  const xs = points.map((_, i) => pad + (i * (w - 2 * pad)) / Math.max(1, points.length - 1));
+  const yOf = (v) => h - pad - ((v == null ? 0 : v) / maxV) * (h - 2 * pad);
+  const line = points.map((p, i) => `${i ? 'L' : 'M'}${xs[i].toFixed(1)},${yOf(p[key]).toFixed(1)}`)
+    .join(' ');
+  const last = vals[vals.length - 1];
+  return `
+    <div class="row mb" style="gap:14px">
+      <span style="display:inline-block;width:10px;height:10px;border-radius:50%;
+        background:${color};margin-left:6px"></span>
+      <b>${esc(label)}</b>
+      <span class="fs-s txt-3">آخرین مقدار: ${fa(last)}${esc(unit)}</span>
+    </div>
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:170px" dir="ltr">
+      <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}"
+        stroke="var(--line)" stroke-width="1"/>
+      <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${h - pad}" stroke="var(--line)" stroke-width="1"/>
+      <path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round"/>
+      <text x="${pad}" y="${pad - 8}" fill="var(--text-3)" font-size="11">${fa(Math.round(maxV))}${esc(unit)}</text>
+      <text x="${pad}" y="${h - pad + 16}" fill="var(--text-3)" font-size="11">۰</text>
+    </svg>`;
+}
+
 /* ==================== تاریخچه ویرایش پیکربندی ==================== */
 Views.history = async () => {
   if (!State.deviceId) return noDevice();
@@ -868,7 +964,66 @@ Views.history = async () => {
 
 /* ============================ گزارش‌ها ============================ */
 Views.reports = async () => {
-  if (!State.deviceId) return noDevice();
+  const [trunkRep, fwRep, hwRep] = await Promise.all([
+    apiTry('/api/reports/trunk-compliance', {}, null),
+    apiTry('/api/reports/firmware', {}, null),
+    apiTry('/api/reports/hardware-health', {}, null),
+  ]);
+
+  const trunkItems = (trunkRep && trunkRep.items) || [];
+  const trunkRows = trunkItems.map((t) => `<tr>
+    <td>${esc(t.device_name)}</td>
+    <td>${t.trunk_ok ? '<span class="badge ok">منطبق</span>'
+    : '<span class="badge danger">غیرمنطبق</span>'}</td>
+    <td class="fs-s">${t.non_compliant.length
+    ? t.non_compliant.map((n) => `${esc(shortName(n.interface))} ← ${esc(n.neighbor || '—')}
+      (نقش: ${esc(n.role)})`).join('، ')
+    : '—'}</td></tr>`).join('');
+
+  const fwItems = (fwRep && fwRep.items) || [];
+  const fwRows = fwItems.map((g) => `<tr>
+    <td class="mono">${esc(g.version)} ${g.is_reference ? '<span class="badge ok">مرجع</span>' : ''}</td>
+    <td>${fa(g.count)}</td>
+    <td class="fs-s">${g.devices.map((d) => esc(d.device_name)).join('، ')}</td></tr>`).join('');
+
+  const hwItems = (hwRep && hwRep.items) || [];
+  const hwRows = hwItems.map((h) => `<tr>
+    <td>${esc(h.device_name)}</td>
+    <td class="mono">${fa(h.cpu_5m)}٪</td>
+    <td class="mono">${fa(h.mem_used_pct)}٪</td>
+    <td class="mono">${h.temp_celsius != null ? `${fa(h.temp_celsius)}°C` : '—'}</td>
+    <td class="fs-s txt-3">${timeAgo(h.ts)}</td></tr>`).join('');
+
+  const fleetReports = `
+  <div class="card"><div class="card-h"><h2>گزارش انطباق ترانک آپلینک‌ها</h2>
+    <div class="d">بررسی اینکه پورت‌های متصل بین دو سوئیچ (طبق نقشه توپولوژی CDP) به‌صورت
+      trunk یا uplink تنظیم شده‌اند یا خیر.
+      ${trunkRep ? ` — ${fa(trunkRep.non_compliant_count)} دستگاه از ${fa(trunkRep.total)} غیرمنطبق` : ''}</div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>دستگاه</th><th>وضعیت</th><th>پورت‌های غیرمنطبق</th>
+    </tr></thead><tbody>${trunkRows
+    || '<tr><td colspan="3" class="empty">هنوز اتصال بین‌سوئیچی شناسایی نشده است</td></tr>'}
+    </tbody></table></div></div>
+
+  <div class="card"><div class="card-h"><h2>گزارش موجودی نسخه IOS / Firmware</h2>
+    <div class="d">گروه‌بندی دستگاه‌ها بر اساس نسخه IOS؛ در صورت تعیین «نسخه مرجع» در
+      تنظیمات، ناهمگونی نسخه‌ها مشخص می‌شود.</div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>نسخه IOS</th><th>تعداد دستگاه</th><th>دستگاه‌ها</th>
+    </tr></thead><tbody>${fwRows
+    || '<tr><td colspan="3" class="empty">اطلاعات نسخه IOS موجود نیست</td></tr>'}
+    </tbody></table></div></div>
+
+  <div class="card"><div class="card-h"><h2>گزارش سلامت سخت‌افزار ناوگان</h2>
+    <div class="d">آخرین اشغال CPU، حافظه و دمای هر دستگاه دارای داده سلامت.</div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>دستگاه</th><th>CPU</th><th>حافظه</th><th>دما</th><th>آخرین نمونه</th>
+    </tr></thead><tbody>${hwRows
+    || '<tr><td colspan="5" class="empty">هنوز نمونه سلامتی ثبت نشده است</td></tr>'}
+    </tbody></table></div></div>`;
+
+  if (!State.deviceId) return fleetReports + noDevice();
+
   const kinds = [
     { id: 'security', title: 'گزارش ارزیابی امنیتی', desc: 'امتیاز، رتبه و یافته‌های تفصیلی با دستور اصلاح', icon: '🛡️', csv: true },
     { id: 'compliance', title: 'گزارش انطباق', desc: 'درصد انطباق با CIS Benchmark و NIST SP 800-53', icon: '📋', csv: true },
@@ -876,7 +1031,7 @@ Views.reports = async () => {
     { id: 'vlans', title: 'گزارش VLAN', desc: 'شبکه‌های مجازی، SVI و پورت‌های عضو', icon: '🧩', csv: false },
     { id: 'changes', title: 'تاریخچه تغییرات', desc: 'تمام تغییرات پیکربندی و رویدادهای حسابرسی', icon: '🕓', csv: false },
   ];
-  return `<div class="card"><div class="card-h"><h2>گزارش‌های مدیریتی</h2>
+  return fleetReports + `<div class="card"><div class="card-h"><h2>گزارش‌های دستگاه انتخاب‌شده</h2>
     <div class="d">گزارش‌ها به زبان فارسی، راست‌چین و آماده چاپ تولید می‌شوند.</div></div>
     <div class="field" style="max-width:420px"><label>مبنای گزارش</label>
       <select id="reportSource">
@@ -1160,7 +1315,11 @@ Views.settings = async () => {
       F.toggle('', 'اسکن خودکار پس از هر اعمال', {
         value: settings.auto_scan_after_apply !== false, disabled: !isAdmin }),
       F.num('', 'تعداد نسخه‌های نگه‌داری‌شده', {
-        value: settings.snapshot_retention || 50, min: 5, max: 1000, disabled: !isAdmin }))}
+        value: settings.snapshot_retention || 50, min: 5, max: 1000, disabled: !isAdmin }),
+      F.text('', 'نسخه مرجع IOS/firmware', {
+        value: settings.ios_reference_version || '', ph: 'مثلاً 17.9.4a', max: 40, disabled: !isAdmin,
+        help: 'در صورت تعیین، دستگاه‌هایی که نسخه IOS آن‌ها با این مقدار یکسان نباشد در' +
+          ' «گزارش موجودی نسخه IOS» و با هشدار «عدم یکسانی نسخه IOS» مشخص می‌شوند.' }))}
   </div>
   ${await renderRoleManager()}
   ${await renderAlertRulesManager()}

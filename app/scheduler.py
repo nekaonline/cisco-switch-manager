@@ -146,6 +146,7 @@ def _run_retention_cleanup() -> None:
     link_days = int(db.get_setting("link_history_days", 180) or 180)
     telemetry.prune(link_days)
     telemetry.prune_traffic(max(1, min(link_days, 30)))
+    telemetry.prune_health(max(1, min(link_days, 30)))
     db.set_setting("retention_cleanup_last_run", db.now())
 
 

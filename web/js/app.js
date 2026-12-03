@@ -42,6 +42,7 @@ const NAV = [
     group: 'خروجی و مدیریت', items: [
       { id: 'preview', title: 'پیکربندی تولیدشده', icon: 'code' },
       { id: 'links', title: 'سابقه لینک و کاربران', icon: 'activity' },
+      { id: 'health', title: 'سلامت سخت‌افزار و SFP', icon: 'monitor' },
       { id: 'reports', title: 'گزارش‌های مدیریتی', icon: 'report' },
       { id: 'snapshots', title: 'پشتیبان‌گیری و بازیابی', icon: 'history' },
       { id: 'history', title: 'تاریخچه ویرایش', icon: 'edit' },
@@ -64,6 +65,7 @@ const PAGE_META = {
   preview: ['پیکربندی تولیدشده', 'خروجی نهایی دستورهای IOS'],
   reports: ['گزارش‌های مدیریتی', 'گزارش‌های آماده چاپ'],
   links: ['سابقه لینک و کاربران', 'تاریخچه بالا/پایین شدن پورت‌ها و دستگاه‌های متصل'],
+  health: ['سلامت سخت‌افزار و SFP', 'وضعیت CPU، حافظه، دما و فرستنده‌گیرنده‌های نوری دستگاه'],
   snapshots: ['پشتیبان‌گیری و بازیابی', 'ذخیره، مقایسه و بازگردانی پیکربندی دستگاه'],
   history: ['تاریخچه ویرایش', 'چه کسی چه تنظیمی را چه زمانی تغییر داده'],
   audit: ['حسابرسی و ورودها', 'عملیات کاربران و سابقه ورود با IP و MAC'],
@@ -399,6 +401,7 @@ document.addEventListener('change', async (ev) => {
   if (ev.target.id === 'alertDeviceFilter') { AlertsUI.deviceId = Number(ev.target.value); await navigate('alerts'); }
   if (ev.target.id === 'trafficIfaceSelect') { LinkUI.trafficIface = ev.target.value; await navigate('links'); }
   if (ev.target.id === 'trafficHoursSelect') { LinkUI.trafficHours = Number(ev.target.value); await navigate('links'); }
+  if (ev.target.id === 'healthHoursSelect') { HealthUI.hours = Number(ev.target.value); await navigate('health'); }
   const ruleToggle = ev.target.closest('[data-alert-rule-toggle]');
   if (ruleToggle) {
     const key = ruleToggle.getAttribute('data-alert-rule-toggle');
@@ -1543,7 +1546,7 @@ async function collectTelemetry() {
   toast(`${fa(res.ports)} پورت خوانده شد · ${fa(res.up)} فعال · `
     + `${fa(res.events)} تغییر ثبت شد · ${fa(res.endpoints)} دستگاه شناسایی شد`,
     'ok', 'پایش کامل شد');
-  await navigate('links');
+  await navigate(State.view === 'health' ? 'health' : 'links');
 }
 
 async function exportLoginHistory() {
@@ -1623,6 +1626,7 @@ async function saveSettings() {
     require_safety_reload: v[2].checked,
     auto_scan_after_apply: v[3].checked,
     snapshot_retention: Number(v[4].value),
+    ios_reference_version: v[5].value,
   };
   const res = await apiTry('/api/settings', { method: 'PUT', body }, 'در حال ذخیره…');
   if (res) toast('تنظیمات ذخیره شد.', 'ok');
