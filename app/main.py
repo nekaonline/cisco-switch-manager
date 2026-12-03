@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import alerts
 from . import audit as audit_engine
 from . import auth, backup, db, device as dev, generator, history, parser
 from . import portroles, reports, scheduler, telemetry
@@ -40,6 +41,7 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None
 def _startup() -> None:
     db.init_db()
     portroles.seed_builtin()
+    alerts.seed_defaults()
     scheduler.start()
 
 
@@ -1546,7 +1548,76 @@ SETTING_KEYS = {
     "history_retention": 200,
     "link_history_days": 180,
     "telemetry_resolve_dns": False,
+    # مانیتورینگ هوشمند و هشدار
+    "alerts_enabled": True,
+    "alert_eval_interval": 120,
 }
+
+
+# ============================================== مانیتورینگ هوشمند و هشدار
+@app.get("/api/alert-rules")
+def api_alert_rules(request: Request) -> dict[str, Any]:
+    guard(request)
+    return {"items": alerts.list_rules(),
+            "alerts_enabled": db.get_setting("alerts_enabled", True),
+            "eval_interval": db.get_setting("alert_eval_interval", 120)}
+
+
+@app.put("/api/alert-rules/{key}")
+async def api_alert_rule_update(key: str, request: Request) -> dict[str, Any]:
+    user = guard(request, "admin", csrf=True)
+    data = await body_json(request)
+    safe_key = V.name(key, "شناسه قاعده")
+    enabled = data.get("enabled")
+    row = alerts.update_rule(
+        safe_key, None if enabled is None else V.boolean(enabled, True),
+        data.get("params") if isinstance(data.get("params"), dict) else None,
+        user["username"])
+    log(user, request, "تغییر تنظیم قاعده هشدار", safe_key,
+        f"فعال={bool(row['enabled'])}")
+    return {"ok": True, "rule": row}
+
+
+@app.get("/api/alerts")
+def api_alerts_list(request: Request, status: str = "", severity: str = "",
+                    device_id: int = 0, limit: int = 200) -> dict[str, Any]:
+    guard(request)
+    status = V.choice(status, "وضعیت", ["", "active", "acknowledged", "resolved"], "")
+    severity = V.choice(severity, "شدت", ["", "critical", "high", "medium", "low"], "")
+    items = alerts.list_alerts(status, severity, device_id or None,
+                               max(1, min(limit, 1000)))
+    return {"items": items}
+
+
+@app.get("/api/alerts/summary")
+def api_alerts_summary(request: Request) -> dict[str, Any]:
+    guard(request)
+    return alerts.summary()
+
+
+@app.post("/api/alerts/evaluate-now")
+def api_alerts_evaluate_now(request: Request) -> dict[str, Any]:
+    user = guard(request, "operator", csrf=True)
+    result = alerts.evaluate_all()
+    log(user, request, "اجرای دستی ارزیابی هشدارها", "",
+        f"{result['fired']} هشدار جدید، {result['resolved']} برطرف‌شده")
+    return {"ok": True, **result}
+
+
+@app.post("/api/alerts/{alert_id}/acknowledge")
+def api_alert_acknowledge(alert_id: int, request: Request) -> dict[str, Any]:
+    user = guard(request, "operator", csrf=True)
+    alerts.acknowledge(alert_id, user["username"])
+    log(user, request, "تأیید مشاهده هشدار", str(alert_id))
+    return {"ok": True}
+
+
+@app.post("/api/alerts/{alert_id}/resolve")
+def api_alert_resolve(alert_id: int, request: Request) -> dict[str, Any]:
+    user = guard(request, "operator", csrf=True)
+    alerts.resolve(alert_id, user["username"])
+    log(user, request, "برطرف‌سازی دستی هشدار", str(alert_id))
+    return {"ok": True}
 
 
 @app.get("/api/backup/schedule")

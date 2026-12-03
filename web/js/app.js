@@ -10,6 +10,7 @@ const NAV = [
       { id: 'wizard', title: 'ویزارد پیکربندی', icon: 'wizard' },
       { id: 'devices', title: 'دستگاه‌ها', icon: 'device' },
       { id: 'live', title: 'وضعیت زنده', icon: 'monitor' },
+      { id: 'alerts', title: 'هشدارها', icon: 'bell' },
     ]
   },
   {
@@ -54,6 +55,7 @@ const PAGE_META = {
   wizard: ['ویزارد پیکربندی', 'پیکربندی گام‌به‌گام سوئیچ'],
   devices: ['دستگاه‌ها', 'مدیریت سوئیچ‌ها و اعتبارنامه‌ها'],
   live: ['وضعیت زنده', 'پورت‌ها، VLANها و همسایه‌ها به‌صورت آنی'],
+  alerts: ['هشدارها', 'مانیتورینگ هوشمند و آلارم‌های فنی و امنیتی'],
   scan: ['اسکن امنیتی', 'ارزیابی ریسک و یافته‌های امنیتی'],
   preview: ['پیکربندی تولیدشده', 'خروجی نهایی دستورهای IOS'],
   reports: ['گزارش‌های مدیریتی', 'گزارش‌های آماده چاپ'],
@@ -174,6 +176,9 @@ async function startApp() {
   await loadDevices();
   if (State.devices.length && !State.deviceId) await selectDevice(State.devices[0].id, false);
   await navigate(location.hash.replace('#', '') || 'dashboard');
+  refreshAlertsBadge();
+  clearInterval(window.__alertsPoll);
+  window.__alertsPoll = setInterval(refreshAlertsBadge, 60000);
 }
 
 function renderNav() {
@@ -181,8 +186,25 @@ function renderNav() {
   nav.innerHTML = NAV.map((g) => `
     <div class="sb-group"><div class="gt">${esc(g.group)}</div>
       ${g.items.filter((i) => !i.adminOnly || State.user.role === 'admin').map((i) =>
-    `<div class="nav-item" data-nav="${attr(i.id)}">${icon(i.icon)}<span>${esc(i.title)}</span></div>`).join('')}
+    `<div class="nav-item" data-nav="${attr(i.id)}">${icon(i.icon)}<span>${esc(i.title)}</span>
+      ${i.id === 'alerts' ? '<span class="cnt hidden"></span>' : ''}</div>`).join('')}
     </div>`).join('');
+}
+
+/** به‌روزرسانی نشان تعداد هشدار فعال روی آیتم منوی «هشدارها». */
+async function refreshAlertsBadge() {
+  const s = await apiTry('/api/alerts/summary', {}, null);
+  if (!s) return;
+  State.alertsSummary = s;
+  const el = document.querySelector('.nav-item[data-nav="alerts"] .cnt');
+  if (!el) return;
+  if (s.active > 0) {
+    el.textContent = fa(s.active);
+    el.classList.toggle('danger', (s.counts.critical || 0) + (s.counts.high || 0) > 0);
+    el.classList.remove('hidden');
+  } else {
+    el.classList.add('hidden');
+  }
 }
 
 /* ============================ مسیریابی ============================ */
@@ -334,6 +356,9 @@ document.addEventListener('click', async (ev) => {
   const auditTab = ev.target.closest('[data-audit-tab]');
   if (auditTab) { AuditUI.tab = auditTab.getAttribute('data-audit-tab'); await navigate('audit'); return; }
 
+  const alertTab = ev.target.closest('[data-alert-tab]');
+  if (alertTab) { AlertsUI.tab = alertTab.getAttribute('data-alert-tab'); await navigate('alerts'); return; }
+
   const dhcpChip = ev.target.closest('[data-dhcp-port]');
   if (dhcpChip) {
     const name = dhcpChip.getAttribute('data-dhcp-port');
@@ -365,6 +390,16 @@ document.addEventListener('change', async (ev) => {
   }
   if (ev.target.id === 'portColorBy') {
     syncFormToState(); PortsUI.colorBy = ev.target.value; rerenderSection();
+  }
+  if (ev.target.id === 'alertSeverityFilter') { AlertsUI.severity = ev.target.value; await navigate('alerts'); }
+  if (ev.target.id === 'alertDeviceFilter') { AlertsUI.deviceId = Number(ev.target.value); await navigate('alerts'); }
+  const ruleToggle = ev.target.closest('[data-alert-rule-toggle]');
+  if (ruleToggle) {
+    const key = ruleToggle.getAttribute('data-alert-rule-toggle');
+    const r = await apiTry(`/api/alert-rules/${encodeURIComponent(key)}`,
+      { method: 'PUT', body: { enabled: ruleToggle.checked } }, null);
+    if (r) { toast(ruleToggle.checked ? 'قاعده فعال شد.' : 'قاعده غیرفعال شد.', 'ok'); await refreshAlertsBadge(); }
+    else { ruleToggle.checked = !ruleToggle.checked; }
   }
   const cmp = ev.target.closest('[data-cmp]');
   if (cmp) { toggleCompare(Number(cmp.getAttribute('data-cmp')), cmp.checked); }
@@ -621,6 +656,39 @@ async function handleAction(action, el, ev) {
     case 'live-refresh':
       State.live = null; State.liveDeviceId = null;
       await navigate('live'); break;
+
+    /* ---------- هشدارها ---------- */
+    case 'goto-alerts': await navigate('alerts'); break;
+    case 'alert-ack': {
+      const r = await apiTry(`/api/alerts/${el.getAttribute('data-id')}/acknowledge`,
+        { method: 'POST' }, null);
+      if (r) { toast('هشدار تأیید شد.', 'ok'); await navigate('alerts'); await refreshAlertsBadge(); }
+      break;
+    }
+    case 'alert-resolve': {
+      const r = await apiTry(`/api/alerts/${el.getAttribute('data-id')}/resolve`,
+        { method: 'POST' }, null);
+      if (r) { toast('هشدار برطرف‌شده ثبت شد.', 'ok'); await navigate('alerts'); await refreshAlertsBadge(); }
+      break;
+    }
+    case 'alert-eval-now': {
+      const r = await apiTry('/api/alerts/evaluate-now', { method: 'POST' }, 'در حال ارزیابی…');
+      if (r) {
+        toast(`${fa(r.fired)} هشدار جدید، ${fa(r.resolved)} مورد برطرف‌شده.`, 'ok');
+        await navigate('alerts'); await refreshAlertsBadge();
+      }
+      break;
+    }
+    case 'alert-rule-save-params': {
+      const key = el.getAttribute('data-key');
+      const inputs = document.querySelectorAll(`[data-rule-param="${CSS.escape(key)}"]`);
+      const params = {};
+      inputs.forEach((i) => { params[i.getAttribute('data-param')] = Number(i.value); });
+      const r = await apiTry(`/api/alert-rules/${encodeURIComponent(key)}`,
+        { method: 'PUT', body: { params } }, 'در حال ذخیره…');
+      if (r) { toast('آستانه قاعده ذخیره شد.', 'ok'); await navigate('settings'); }
+      break;
+    }
 
     /* ---------- نقش دستگاه، لینک، تاریخچه ---------- */
     case 'role-new': openRoleModal(); break;

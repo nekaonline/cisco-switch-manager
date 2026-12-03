@@ -182,6 +182,7 @@ SHOW_COMMANDS = {
     "device_tracking": "show device-tracking database",
     "arp": "show ip arp",
     "cdp": "show cdp neighbors detail",
+    "port_security": "show port-security",
 }
 
 
@@ -244,8 +245,33 @@ def ingest(device_id: int, outputs: dict[str, str],
             "last_down=excluded.last_down, updated_at=excluded.updated_at",
             (device_id, iface, state, since, last_up, last_down, now))
 
+    psec_count = _ingest_port_security(device_id, outputs.get("port_security", ""))
+
     return {"ports": len(rows), "events": events, "endpoints": seen_now,
-            "up": sum(1 for r in rows if r["status"] == "connected")}
+            "up": sum(1 for r in rows if r["status"] == "connected"),
+            "port_security_rows": psec_count}
+
+
+def _ingest_port_security(device_id: int, raw: str) -> int:
+    """ذخیره آخرین وضعیت Port-Security هر پورت برای استفاده موتور هشدار.
+
+    فقط وقتی خروجی واقعی دریافت شده (نه خالی به‌دلیل شکست دستور) جدول
+    به‌روزرسانی می‌شود؛ در غیر این صورت مقادیر قبلی دست‌نخورده می‌مانند تا یک
+    خطای موقت اتصال باعث پاک شدن اشتباه وضعیت نشود.
+    """
+    if not raw:
+        return 0
+    rows = dev.parse_port_security_table(raw)
+    now = db.now()
+    db.execute("DELETE FROM port_security_state WHERE device_id=?", (device_id,))
+    for row in rows:
+        iface = V.expand_interface_abbrev(row["port"])
+        db.execute(
+            "INSERT INTO port_security_state(device_id, interface, max_mac, "
+            "current_mac, violations, action, updated_at) VALUES(?,?,?,?,?,?,?)",
+            (device_id, iface, row["max"], row["current"], row["violations"],
+             row["action"], now))
+    return len(rows)
 
 
 def _upsert_endpoint(device_id: int, iface: str, info: dict[str, Any],

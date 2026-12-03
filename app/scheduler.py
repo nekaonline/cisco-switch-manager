@@ -1,17 +1,21 @@
-"""زمان‌بند پشتیبان‌گیری خودکار.
+"""زمان‌بند پشتیبان‌گیری خودکار و ارزیابی دوره‌ای هشدارها.
 
 یک رشته پس‌زمینه سبک که در بازه‌های تعیین‌شده از همه دستگاه‌های دارای اعتبارنامه
-پشتیبان می‌گیرد. به‌صورت پیش‌فرض خاموش است و از بخش «تنظیمات» فعال می‌شود.
+پشتیبان می‌گیرد (پیش‌فرض خاموش، از بخش «تنظیمات» فعال می‌شود) و هم‌زمان موتور
+هشدار را در فاصله‌های کوتاه‌تر اجرا می‌کند (نگاه کنید به `app.alerts`).
 """
 from __future__ import annotations
 
 import threading
 from typing import Any
 
+from . import alerts
 from . import audit as audit_engine
 from . import backup, db
 from . import device as dev
 from .cryptobox import decrypt
+
+ALERT_CHECK_INTERVAL = 120  # هر دو دقیقه، مستقل از بازه پشتیبان‌گیری
 
 _thread: threading.Thread | None = None
 _stop = threading.Event()
@@ -70,6 +74,12 @@ def run_once(trigger: str = "schedule") -> dict[str, Any]:
                 details.append(f"{device['name']}: {exc}")
                 db.execute("UPDATE devices SET last_status='unreachable' WHERE id=?",
                            (device["id"],))
+                day_bucket = db.now() // 86400
+                alerts.record_event(
+                    "backup_failed", device["id"],
+                    f"backup_failed:{device['id']}:{day_bucket}",
+                    f"شکست پشتیبان‌گیری خودکار از «{device['name']}»",
+                    f"تلاش برای پشتیبان‌گیری زمان‌بندی‌شده ناموفق بود: {exc}")
             except Exception as exc:  # pragma: no cover - خطای غیرمنتظره
                 failed += 1
                 details.append(f"{device['name']}: خطای غیرمنتظره — {exc}")
@@ -94,6 +104,15 @@ def _loop() -> None:  # pragma: no cover - رشته پس‌زمینه
                 last = int(db.get_setting("auto_backup_last_run", 0) or 0)
                 if db.now() - last >= hours * 3600:
                     run_once("زمان‌بندی")
+        except Exception:
+            pass
+        try:
+            if db.get_setting("alerts_enabled", True):
+                interval = int(db.get_setting("alert_eval_interval", ALERT_CHECK_INTERVAL)
+                               or ALERT_CHECK_INTERVAL)
+                last_eval = int(db.get_setting("alert_eval_last_run", 0) or 0)
+                if db.now() - last_eval >= interval:
+                    alerts.evaluate_all()
         except Exception:
             pass
         _stop.wait(CHECK_INTERVAL)

@@ -7,11 +7,16 @@ const Views = {};
 
 /* ============================ داشبورد ============================ */
 Views.dashboard = async () => {
-  const d = await apiTry('/api/dashboard', {}, null);
+  const [d, alertsSummary, alertsList] = await Promise.all([
+    apiTry('/api/dashboard', {}, null),
+    apiTry('/api/alerts/summary', {}, null),
+    apiTry('/api/alerts?status=active&limit=6', {}, null),
+  ]);
   if (!d) return '<div class="empty">بارگذاری داشبورد ناموفق بود.</div>';
   State.dashboard = d;
   const sev = d.severity_totals || {};
   const critical = (sev.critical || 0) + (sev.high || 0);
+  const alertsActive = (alertsSummary && alertsSummary.active) || 0;
 
   const kpis = `
     <div class="grid g4">
@@ -27,7 +32,17 @@ Views.dashboard = async () => {
       <div class="kpi"><div class="ic" style="background:rgba(139,92,246,.16);color:#c4b5fd">
         ${icon('history', 22)}</div>
         <div><div class="v">${fa(d.snapshots_total)}</div><div class="l">نسخه پیکربندی</div></div></div>
+      <div class="kpi" style="cursor:pointer" data-act="goto-alerts"><div class="ic"
+        style="background:rgba(234,88,12,.16);color:#fb923c">${icon('bell', 22)}</div>
+        <div><div class="v">${fa(alertsActive)}</div><div class="l">هشدار فعال</div></div></div>
     </div>`;
+
+  const alertsRecent = ((alertsList && alertsList.items) || []).map((a) => `
+    <div class="list-item">
+      <span class="badge ${esc(a.severity)}">${esc(a.severity_fa)}</span>
+      <div><div class="ttl">${esc(a.title)}</div>
+        <div class="sub">${esc(a.device_name || '—')} · ${timeAgo(a.created_at)}</div></div>
+    </div>`).join('') || '<div class="empty">هشدار فعالی وجود ندارد 🎉</div>';
 
   const vlanTypeColor = {
     data: '#4f7cff', voice: '#22d3ee', mgmt: '#8b5cf6',
@@ -109,7 +124,10 @@ Views.dashboard = async () => {
       ${matrix ? `<div class="sec-divider">همه VLANهای شبکه</div>
         <div class="row" style="gap:6px">${matrix}</div>` : ''}
     </div>
-    <div class="grid g2">
+    <div class="grid g3">
+      <div class="card"><div class="card-h"><h2>هشدارهای فعال</h2>
+        <span class="sp"></span><button class="btn sm ghost" data-act="goto-alerts">مشاهده همه</button>
+      </div>${alertsRecent}</div>
       <div class="card"><div class="card-h"><h2>تغییرات اخیر</h2></div>${changes}</div>
       <div class="card"><div class="card-h"><h2>رویدادهای سامانه</h2></div>${auditList}</div>
     </div>`;
@@ -441,6 +459,94 @@ Views.live = async () => {
         </table></div></div>
     </div>`;
 };
+
+/* ============================ هشدارها ============================ */
+const AlertsUI = { tab: 'active', severity: '', deviceId: 0 };
+
+Views.alerts = async () => {
+  const qs = new URLSearchParams({
+    status: AlertsUI.tab === 'all' ? '' : AlertsUI.tab,
+    severity: AlertsUI.severity, device_id: AlertsUI.deviceId || 0, limit: 300,
+  });
+  const [data, summary] = await Promise.all([
+    apiTry(`/api/alerts?${qs}`, {}, null),
+    apiTry('/api/alerts/summary', {}, null),
+  ]);
+  const items = (data && data.items) || [];
+  const s = summary || { counts: {}, active: 0, acknowledged: 0 };
+  const counts = s.counts || {};
+
+  const kpis = `<div class="grid g4 mb">
+    <div class="kpi"><div class="ic" style="background:rgba(220,38,38,.2);color:#fca5a5">${icon('bell', 22)}</div>
+      <div><div class="v">${fa(counts.critical || 0)}</div><div class="l">بحرانی</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(239,68,68,.16);color:#f87171">${icon('security', 22)}</div>
+      <div><div class="v">${fa(counts.high || 0)}</div><div class="l">بالا</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(245,158,11,.16);color:#fbbf24">${icon('activity', 22)}</div>
+      <div><div class="v">${fa(counts.medium || 0)}</div><div class="l">متوسط</div></div></div>
+    <div class="kpi"><div class="ic" style="background:rgba(79,124,255,.16);color:#93b4ff">${icon('history', 22)}</div>
+      <div><div class="v">${fa(s.acknowledged || 0)}</div><div class="l">تأییدشده، در انتظار رفع</div></div></div>
+  </div>`;
+
+  const tabs = [
+    ['active', `فعال (${fa(s.active || 0)})`],
+    ['acknowledged', 'تأییدشده'],
+    ['resolved', 'برطرف‌شده'],
+    ['all', 'همه'],
+  ].map(([k, t]) => `<button class="${AlertsUI.tab === k ? 'active' : ''}"
+      data-alert-tab="${k}">${esc(t)}</button>`).join('');
+
+  const deviceOptions = ['<option value="0">همه دستگاه‌ها</option>'].concat(
+    State.devices.map((d) => `<option value="${d.id}" ${AlertsUI.deviceId === d.id ? 'selected' : ''}>
+      ${esc(d.name)}</option>`)).join('');
+
+  const cards = items.map(alertCard).join('') ||
+    '<div class="empty">🎉 هشداری در این فهرست نیست.</div>';
+
+  return kpis + `
+    <div class="card"><div class="card-h"><h2>مانیتورینگ هوشمند و هشدارها</h2>
+      <div class="d">بررسی خودکار سلامت لینک، دسترس‌پذیری دستگاه، امتیاز امنیتی، ورود و
+        پشتیبان‌گیری — هر چند دقیقه یک‌بار به‌صورت خودکار در پس‌زمینه اجرا می‌شود.</div>
+      <span class="sp"></span>
+      <button class="btn sm primary" data-act="alert-eval-now">🔄 ارزیابی اکنون</button>
+    </div>
+    <div class="pill-tabs mb">${tabs}</div>
+    <div class="row mb" style="gap:10px">
+      <select id="alertSeverityFilter" style="max-width:160px">
+        <option value="">همه شدت‌ها</option>
+        <option value="critical" ${AlertsUI.severity === 'critical' ? 'selected' : ''}>بحرانی</option>
+        <option value="high" ${AlertsUI.severity === 'high' ? 'selected' : ''}>بالا</option>
+        <option value="medium" ${AlertsUI.severity === 'medium' ? 'selected' : ''}>متوسط</option>
+        <option value="low" ${AlertsUI.severity === 'low' ? 'selected' : ''}>پایین</option>
+      </select>
+      <select id="alertDeviceFilter" style="max-width:220px">${deviceOptions}</select>
+    </div>
+    ${cards}
+    <div class="alert info mt"><span class="ic">ℹ️</span><div>
+      می‌توانید هر قاعده هشدار را به‌همراه آستانه آن از بخش
+      <b>تنظیمات → قواعد مانیتورینگ هوشمند و هشدار</b> فعال، غیرفعال یا تنظیم کنید.</div></div>
+  </div>`;
+};
+
+function alertCard(a) {
+  const statusInfo = {
+    active: ['warn', 'فعال'], acknowledged: ['info', 'تأییدشده'], resolved: ['ok', 'برطرف‌شده'],
+  }[a.status] || ['info', a.status];
+  return `<div class="finding ${esc(a.severity)}">
+    <h4><span class="badge ${esc(a.severity)}">${esc(a.severity_fa)}</span>
+      <span class="badge ${statusInfo[0]}">${statusInfo[1]}</span>
+      ${esc(a.title)}</h4>
+    <div class="dsc">${esc(a.detail)}</div>
+    <div class="meta"><span>دسته: ${esc(a.category_fa || '—')}</span>
+      <span>دستگاه: ${esc(a.device_name || '—')}</span>
+      <span>${timeAgo(a.created_at)}</span>
+      ${a.acknowledged_by ? `<span>تأییدشده توسط ${esc(a.acknowledged_by)}</span>` : ''}</div>
+    ${a.status !== 'resolved' ? `<div class="row mt-s" style="gap:8px">
+      ${a.status === 'active' ? `<button class="btn sm" data-act="alert-ack" data-id="${a.id}">
+        ✓ تأیید مشاهده</button>` : ''}
+      <button class="btn sm ghost" data-act="alert-resolve" data-id="${a.id}">برطرف شد</button>
+    </div>` : ''}
+  </div>`;
+}
 
 /* ==================== سابقه لینک و دستگاه‌های متصل ==================== */
 const LinkUI = { tab: 'summary', iface: '', search: '' };
@@ -891,6 +997,7 @@ Views.settings = async () => {
         value: s.snapshot_retention || 50, min: 5, max: 1000, disabled: !isAdmin }))}
   </div>
   ${await renderRoleManager()}
+  ${await renderAlertRulesManager()}
   <div class="card"><div class="card-h"><h2>حساب کاربری من</h2>
     <div class="d">${esc(State.user.full_name || State.user.username)} — نقش:
       ${esc({ admin: 'مدیر', operator: 'اپراتور', viewer: 'بیننده' }[State.user.role])}</div></div>
@@ -954,6 +1061,52 @@ async function renderRoleManager() {
   </div>
   ${isAdmin ? '' : '<div class="alert info"><span class="ic">ℹ️</span><div>تنها مدیران می‌توانند نقش‌ها را تغییر دهند.</div></div>'}
   <div class="grid g2">${cards}</div></div>`;
+}
+
+/* ---------- مدیریت قواعد مانیتورینگ هوشمند و هشدار ---------- */
+async function renderAlertRulesManager() {
+  const data = await apiTry('/api/alert-rules', {}, null);
+  const items = (data && data.items) || [];
+  const isAdmin = State.user.role === 'admin';
+  const byCategory = {};
+  items.forEach((r) => { (byCategory[r.category_fa] = byCategory[r.category_fa] || []).push(r); });
+
+  const rows = Object.keys(byCategory).map((cat) => `
+    <div class="sec-divider">${esc(cat)}</div>
+    ${byCategory[cat].map((r) => alertRuleRow(r, isAdmin)).join('')}`).join('');
+
+  return `<div class="card"><div class="card-h"><h2>قواعد مانیتورینگ هوشمند و هشدار</h2>
+    <div class="d">هر قاعده فنی یا امنیتی را می‌توانید جداگانه فعال/غیرفعال کنید و در صورت
+      وجود، آستانه آن را تنظیم نمایید.</div></div>
+    ${rows || '<div class="empty">قاعده‌ای یافت نشد.</div>'}</div>`;
+}
+
+function alertRuleRow(r, isAdmin) {
+  const params = Object.keys(r.param_schema || {});
+  return `<div class="list-item" style="align-items:flex-start">
+    <label class="switch" style="margin-top:2px">
+      <input type="checkbox" data-alert-rule-toggle="${attr(r.key)}" ${r.enabled ? 'checked' : ''}
+        ${isAdmin ? '' : 'disabled'}>
+      <span class="track"></span>
+    </label>
+    <div style="flex:1">
+      <div class="ttl">${esc(r.title)} <span class="badge ${esc(r.severity)}">${esc(r.severity_fa)}</span>
+        ${r.active_count ? `<span class="badge warn">${fa(r.active_count)} فعال</span>` : ''}</div>
+      <div class="sub">${esc(r.description)}</div>
+      ${params.length ? `<div class="row mt-s" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        ${params.map((p) => {
+          const schema = r.param_schema[p];
+          return `<div class="field" style="min-width:150px;margin:0">
+            <label style="font-size:11px">${esc(schema.label)}${schema.unit ? ` (${esc(schema.unit)})` : ''}</label>
+            <input type="number" class="mono" min="${schema.min}" max="${schema.max}"
+              value="${attr(r.params[p])}" data-rule-param="${attr(r.key)}" data-param="${attr(p)}"
+              ${isAdmin ? '' : 'disabled'}></div>`;
+        }).join('')}
+        ${isAdmin ? `<button class="btn sm ghost" data-act="alert-rule-save-params"
+          data-key="${attr(r.key)}">💾 ذخیره آستانه</button>` : ''}
+      </div>` : ''}
+    </div>
+  </div>`;
 }
 
 function noDevice() {

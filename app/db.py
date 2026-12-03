@@ -219,6 +219,49 @@ CREATE TABLE IF NOT EXISTS link_state (
     PRIMARY KEY (device_id, interface)
 );
 
+-- آخرین وضعیت Port-Security خوانده‌شده از دستگاه (برای تشخیص نقض)
+CREATE TABLE IF NOT EXISTS port_security_state (
+    device_id   INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    interface   TEXT NOT NULL,
+    max_mac     INTEGER DEFAULT 0,
+    current_mac INTEGER DEFAULT 0,
+    violations  INTEGER DEFAULT 0,
+    action      TEXT DEFAULT '',
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (device_id, interface)
+);
+
+-- تنظیمات هر قاعده هشدار (فعال/غیرفعال و آستانه‌ها)
+CREATE TABLE IF NOT EXISTS alert_rules (
+    key         TEXT PRIMARY KEY,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    params      TEXT NOT NULL DEFAULT '{}',
+    updated_at  INTEGER NOT NULL,
+    updated_by  TEXT DEFAULT ''
+);
+
+-- هشدارهای صادرشده (فنی و امنیتی)
+CREATE TABLE IF NOT EXISTS alerts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_key        TEXT NOT NULL,
+    device_id       INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+    severity        TEXT NOT NULL,          -- critical | high | medium | low
+    title           TEXT NOT NULL,
+    detail          TEXT DEFAULT '',
+    context         TEXT DEFAULT '{}',
+    fingerprint     TEXT NOT NULL,          -- کلید یکتا برای جلوگیری از تکرار
+    status          TEXT NOT NULL DEFAULT 'active',  -- active | acknowledged | resolved
+    repeat_count    INTEGER NOT NULL DEFAULT 1,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    acknowledged_by TEXT DEFAULT '',
+    acknowledged_at INTEGER,
+    resolved_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_alerts_fingerprint ON alerts(fingerprint, status);
+CREATE INDEX IF NOT EXISTS idx_alerts_device ON alerts(device_id, created_at DESC);
+
 -- تاریخچه ویرایش پیکربندی در سامانه (مدل نیت)
 CREATE TABLE IF NOT EXISTS intent_history (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
