@@ -354,6 +354,21 @@ def compliance_report_html(device: dict, scan: dict) -> str:
 
 
 # ----------------------------------------------------------------- CSV
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _cell(value: Any) -> str:
+    """خنثی‌سازی تزریق فرمول اکسل در مقادیر متنی سلول‌های CSV.
+
+    اگر مقدار کاربرپسند با یکی از پیشوندهای فرمول شروع شود، یک آپاستروف
+    جلوی آن می‌نشیند تا اکسل/لیبره‌اوفیس آن را به‌عنوان دستور اجرا نکند.
+    """
+    text = "" if value is None else str(value)
+    if text[:1] in _FORMULA_PREFIXES:
+        return "'" + text
+    return text
+
+
 def ports_csv(ports: list[dict]) -> str:
     buf = io.StringIO()
     buf.write("﻿")  # BOM برای نمایش درست فارسی در اکسل
@@ -363,8 +378,8 @@ def ports_csv(ports: list[dict]) -> str:
                      "IP Source Guard", "802.1X"])
     for p in ports:
         writer.writerow([
-            p.get("short") or p.get("name", ""), p.get("description", ""),
-            p.get("mode", ""), p.get("access_vlan") or "", p.get("voice_vlan") or "",
+            _cell(p.get("short") or p.get("name", "")), _cell(p.get("description", "")),
+            _cell(p.get("mode", "")), p.get("access_vlan") or "", p.get("voice_vlan") or "",
             "خاموش" if p.get("shutdown") else "فعال",
             "بله" if p.get("port_security") else "خیر", p.get("ps_maximum") or "",
             "بله" if p.get("bpduguard") else "خیر",
@@ -382,9 +397,10 @@ def findings_csv(findings: list[dict]) -> str:
     writer.writerow(["شناسه", "عنوان", "شدت", "دسته", "توضیح", "مرجع",
                      "تعداد موارد متأثر", "دستور اصلاح"])
     for f in findings:
-        writer.writerow([f["rule_id"], f["title"], f["severity_fa"], f["category_fa"],
-                         f["detail"], f.get("reference", ""), f.get("affected_count", 0),
-                         " ; ".join(f.get("remediation", []))])
+        writer.writerow([f["rule_id"], _cell(f["title"]), f["severity_fa"],
+                         f["category_fa"], _cell(f["detail"]),
+                         _cell(f.get("reference", "")), f.get("affected_count", 0),
+                         _cell(" ; ".join(f.get("remediation", [])))])
     return buf.getvalue()
 
 
@@ -397,44 +413,12 @@ def link_history_csv(events: list[dict]) -> str:
     state_fa = {"up": "بالا", "down": "پایین", "err-disabled": "Err-Disabled"}
     for e in events:
         writer.writerow([
-            jalali_datetime(e.get("ts")), e.get("interface", ""),
-            state_fa.get(e.get("state"), e.get("state", "")),
+            jalali_datetime(e.get("ts")), _cell(e.get("interface", "")),
+            state_fa.get(e.get("state"), _cell(e.get("state", ""))),
             e.get("vlan", ""), e.get("speed", ""), e.get("duplex", ""),
-            e.get("mac", ""), e.get("ip", ""), e.get("hostname", ""),
-            e.get("vendor", ""), e.get("note", ""),
-        ])
-    return buf.getvalue()
-
-
-def endpoints_csv(endpoints: list[dict]) -> str:
-    buf = io.StringIO()
-    buf.write("﻿")
-    writer = csv.writer(buf)
-    writer.writerow(["پورت", "آدرس MAC", "آدرس IP", "نام دستگاه", "سازنده",
-                     "VLAN", "منبع شناسایی", "نخستین مشاهده", "آخرین مشاهده",
-                     "تعداد مشاهده"])
-    for e in endpoints:
-        writer.writerow([
-            e.get("interface", ""), e.get("mac", ""), e.get("ip", ""),
-            e.get("hostname", ""), e.get("vendor", ""), e.get("vlan", ""),
-            e.get("source", ""), jalali_datetime(e.get("first_seen")),
-            jalali_datetime(e.get("last_seen")), e.get("seen_count", 0),
-        ])
-    return buf.getvalue()
-
-
-def login_history_csv(items: list[dict]) -> str:
-    buf = io.StringIO()
-    buf.write("﻿")
-    writer = csv.writer(buf)
-    writer.writerow(["زمان", "نام کاربری", "نتیجه", "آدرس IP", "آدرس MAC",
-                     "دلیل", "عامل کاربری"])
-    for i in items:
-        writer.writerow([
-            jalali_datetime(i.get("ts")), i.get("username", ""),
-            "موفق" if i.get("ok") else "ناموفق", i.get("ip", ""),
-            i.get("mac", "") or "—", i.get("reason", ""),
-            (i.get("user_agent") or "")[:120],
+            _cell(e.get("mac", "")), _cell(e.get("ip", "")),
+            _cell(e.get("hostname", "")), _cell(e.get("vendor", "")),
+            _cell(e.get("note", "")),
         ])
     return buf.getvalue()
 

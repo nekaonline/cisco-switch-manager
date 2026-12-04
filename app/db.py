@@ -147,7 +147,8 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     user_agent TEXT DEFAULT '',
     reason     TEXT DEFAULT '',        -- دلیل ناموفق بودن
     ok         INTEGER NOT NULL,
-    ts         INTEGER NOT NULL
+    ts         INTEGER NOT NULL,
+    blocked    INTEGER NOT NULL DEFAULT 0  -- تلاش انجام‌شده در حین قفل ( تمدید نمی‌دهد)
 );
 CREATE INDEX IF NOT EXISTS idx_attempt ON login_attempts(ip, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_attempt_user ON login_attempts(username, ts DESC);
@@ -370,6 +371,7 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("login_attempts", "hostname", "TEXT DEFAULT ''"),
     ("login_attempts", "user_agent", "TEXT DEFAULT ''"),
     ("login_attempts", "reason", "TEXT DEFAULT ''"),
+    ("login_attempts", "blocked", "INTEGER DEFAULT 0"),
     ("audit_log", "mac", "TEXT DEFAULT ''"),
     ("link_state", "device_count", "INTEGER DEFAULT 0"),
 ]

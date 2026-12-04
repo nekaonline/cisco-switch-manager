@@ -566,3 +566,15 @@ INTERFACE_ROLES = [
     {"id": "routed", "title": "لایه ۳ (Routed)", "desc": "پورت مسیریابی‌شده با آدرس IP"},
     {"id": "unused", "title": "بلااستفاده", "desc": "خاموش و منتقل‌شده به VLAN سیاه‌چاله"},
 ]
+
+# کلیدهای مجاز در ویرایش گروهی پورت‌ها (POST .../intent/ports/bulk)؛
+# هر کلید خارج از این مجموعه پذیرفته نمی‌شود تا دادهٔ ناشناخته وارد مدل نیت نشود.
+PORT_BULK_FIELDS = frozenset({
+    "role", "device_role", "enabled", "description",
+    "access_vlan", "voice_vlan", "allowed_vlans", "ip_address",
+    "portfast", "bpduguard", "port_security", "storm_control",
+    "ps_maximum", "ps_violation", "ps_sticky", "ps_static_macs",
+    "ps_aging_time", "ps_aging_type", "dot1x", "zt_policy",
+    "nonegotiate", "dhcp_snoop_trust", "ip_source_guard",
+    "channel_group", "protected", "mtu",
+})

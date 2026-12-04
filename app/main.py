@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import time
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
@@ -16,6 +18,7 @@ from . import validators as V
 from .cryptobox import decrypt, encrypt
 from .schema import (
     INTERFACE_ROLES,
+    PORT_BULK_FIELDS,
     PORT_POLICY_TEMPLATES,
     SECTIONS,
     SECURITY_PACKAGES,
@@ -29,25 +32,26 @@ from .settings import (
     COOKIE_SAMESITE,
     COOKIE_SECURE,
     FRAME_ANCESTORS,
+    MAX_JSON_BODY,
     READ_ONLY_MODE,
     SESSION_COOKIE,
     WEB_DIR,
 )
 
-app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None)
 
-
-@app.on_event("startup")
-def _startup() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """راه‌اندازی و پایان‌کار سامانه (جایگزین on_event منسوخ‌شده)."""
     db.init_db()
     portroles.seed_builtin()
     alerts.seed_defaults()
     scheduler.start()
-
-
-@app.on_event("shutdown")
-def _shutdown() -> None:
+    yield
     scheduler.stop()
+
+
+app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url=None, redoc_url=None,
+              lifespan=lifespan)
 
 
 # ------------------------------------------------------------ میان‌افزارها
@@ -93,8 +97,25 @@ async def _device_handler(_request: Request, exc: dev.DeviceError):
 
 # ---------------------------------------------------------------- کمکی‌ها
 async def body_json(request: Request) -> dict[str, Any]:
+    """خواندن بدنهٔ JSON با سقف حجم (هرم content-length و خواندن جریانی)."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_JSON_BODY:
+        raise HTTPException(status_code=413, detail="حجم درخواست بیش از حد مجاز است.")
+    buf = bytearray()
     try:
-        data = await request.json()
+        async for chunk in request.stream():
+            buf += chunk
+            if len(buf) > MAX_JSON_BODY:
+                raise HTTPException(status_code=413,
+                                    detail="حجم درخواست بیش از حد مجاز است.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="بدنه درخواست باید JSON معتبر باشد.") from exc
+    try:
+        data = json.loads(bytes(buf))
     except Exception as exc:
         raise HTTPException(
             status_code=400,
@@ -301,7 +322,9 @@ async def api_login(request: Request):
 
     locked = auth.is_locked(ip, username)
     if locked:
-        auth.record_attempt(username, False, fp, "حساب/آدرس موقتاً مسدود است")
+        # ثبت در تاریخچه با نشان blocked تا نه قفل را تمدید کند و نه از سابقه حذف شود
+        auth.record_attempt(username, False, fp, "تلاش در حین قفل مسدود است",
+                            blocked=True)
         raise HTTPException(status_code=429,
                             detail=f"به دلیل تلاش‌های ناموفق، ورود تا {locked // 60 + 1} دقیقه دیگر مسدود است.")
 
@@ -325,10 +348,9 @@ async def api_login(request: Request):
 
 @app.post("/api/logout")
 def api_logout(request: Request):
-    user = auth.current_user(request)
-    if user:
-        auth.destroy_session(user["token"])
-        db.log_action(user["username"], auth.client_ip(request), "خروج", "", "", "info")
+    user = guard(request, "viewer", csrf=True)
+    auth.destroy_session(user["token"])
+    db.log_action(user["username"], auth.client_ip(request), "خروج", "", "", "info")
     response = JSONResponse({"ok": True})
     response.delete_cookie(SESSION_COOKIE, path="/")
     return response
@@ -658,13 +680,17 @@ async def api_ports_bulk(device_id: int, request: Request) -> dict[str, Any]:
     changes = data.get("changes") or {}
     if not names:
         raise HTTPException(status_code=400, detail="هیچ پورتی انتخاب نشده است.")
+    if not isinstance(changes, dict):
+        raise HTTPException(status_code=400, detail="ساختار تغییرات نامعتبر است.")
+    invalid = sorted(k for k in changes if k not in PORT_BULK_FIELDS)
+    if invalid:
+        raise HTTPException(status_code=400,
+                            detail="کلید نامعتبر در ویرایش گروهی: " + ", ".join(invalid))
     intent = load_intent(device_id)
     existing = {p["name"]: p for p in intent["interfaces"]["list"]}
     for name in names:
         port = existing.get(name, {"name": name, "role": "access-user", "enabled": True})
         for key, value in changes.items():
-            if key in ("name",):
-                continue
             port[key] = value
         existing[name] = port
     intent["interfaces"]["list"] = list(existing.values())
@@ -978,7 +1004,8 @@ def api_snapshot_download(snapshot_id: int, request: Request):
     row = get_snapshot(snapshot_id)
     device = db.query_one("SELECT name FROM devices WHERE id=?", (row["device_id"],))
     name = _safe_hostname(device["name"] if device else "device", "device")
-    stamp = reports.jalali_date(row["created_at"]).replace("/", "-")
+    # نام فایل باید ASCII باشد؛ ارقام شمسی در هدر HTTP (latin-1) خطای ۵۰۰ می‌دهد.
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(row["created_at"] or 0))
     return PlainTextResponse(
         row["raw_config"], media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition":
@@ -1008,7 +1035,8 @@ def api_backup_export_device(device_id: int, request: Request, intent: int = 1):
         "SELECT * FROM snapshots WHERE device_id=? ORDER BY created_at, id", (device_id,)))
     if not snaps:
         raise HTTPException(status_code=404, detail="برای این دستگاه نسخه‌ای ذخیره نشده است.")
-    intents = {device_id: load_intent(device_id)} if intent else None
+    intents = ({device_id: intent_for_role(load_intent(device_id), user)}
+               if intent else None)
     data = backup.export_bundle([row], {device_id: snaps}, intents)
     log(user, request, "برون‌بری بسته پشتیبان", row["name"], f"{len(snaps)} نسخه")
     name = _safe_hostname(row["name"], "device")
@@ -1031,7 +1059,7 @@ def api_backup_export_all(request: Request, intent: int = 1):
             "SELECT * FROM snapshots WHERE device_id=? ORDER BY created_at, id",
             (device["id"],)))
         if intent:
-            intents[device["id"]] = load_intent(device["id"])
+            intents[device["id"]] = intent_for_role(load_intent(device["id"]), user)
     data = backup.export_bundle(devices, by_device, intents if intent else None)
     total = sum(len(v) for v in by_device.values())
     log(user, request, "برون‌بری پشتیبان کامل سامانه", "",
@@ -1088,10 +1116,22 @@ async def api_diff(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, csrf=True)
     get_device(device_id)
     data = await body_json(request)
-    left = db.query_one("SELECT raw_config FROM snapshots WHERE id=?", (data.get("left"),))
-    if data.get("right"):
+
+    def _as_id(value: Any) -> int | None:
+        if value in (None, ""):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="شناسه نسخه نامعتبر است.")
+
+    left_id = _as_id(data.get("left"))
+    right_id = _as_id(data.get("right"))
+    left = (db.query_one("SELECT raw_config FROM snapshots WHERE id=?", (left_id,))
+            if left_id else None)
+    if right_id:
         right_row = db.query_one("SELECT raw_config FROM snapshots WHERE id=?",
-                                 (data.get("right"),))
+                                 (right_id,))
         right = right_row["raw_config"] if right_row else ""
     else:
         right = generator.generate(intent_for_role(load_intent(device_id), user))["config"]
@@ -1176,9 +1216,9 @@ async def api_remediation(scan_id: int, request: Request) -> dict[str, Any]:
 def api_report(device_id: int, kind: str, request: Request,
                format: str = "html", source: str = "device"):
     """source=device → آخرین نسخه خوانده‌شده از دستگاه، source=intent → پیکربندی در حال ویرایش."""
-    guard(request)
+    user = guard(request)
     row = get_device(device_id)
-    intent = load_intent(device_id)
+    intent = intent_for_role(load_intent(device_id), user)
     snap = latest_snapshot(device_id)
     facts = {}
     if snap and source != "intent":
@@ -1252,9 +1292,9 @@ def api_report(device_id: int, kind: str, request: Request,
 
 @app.get("/api/devices/{device_id}/export")
 def api_export_config(device_id: int, request: Request):
-    guard(request)
+    user = guard(request)
     get_device(device_id)
-    config = generator.generate(load_intent(device_id))["config"]
+    config = generator.generate(intent_for_role(load_intent(device_id), user))["config"]
     return PlainTextResponse(
         config, media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="switch-{device_id}.cfg"'})

@@ -33,6 +33,14 @@ LOGIN_MAX_ATTEMPTS = int(os.environ.get("CSM_LOGIN_MAX_ATTEMPTS", 5))
 LOGIN_WINDOW_SECONDS = int(os.environ.get("CSM_LOGIN_WINDOW", 300))
 LOGIN_LOCK_SECONDS = int(os.environ.get("CSM_LOGIN_LOCK", 900))
 
+# --- اعتماد به سرآیند X-Forwarded-For ---
+# فقط وقتی سامانه پشت reverse proxy (nginx و…) است این مقدار را 1 بگذارید؛
+# در حالت پیش‌فرض (0) آدرس واقعی اتصال استفاده می‌شود تا قابل جعل نباشد.
+TRUST_PROXY = os.environ.get("CSM_TRUST_PROXY", "0") == "1"
+
+# --- سقف حجم بدنهٔ JSON درخواست‌های API (بایت) ---
+MAX_JSON_BODY = int(os.environ.get("CSM_MAX_JSON_BODY", 8 * 1024 * 1024))
+
 # --- ارتباط با دستگاه ---
 SSH_TIMEOUT = int(os.environ.get("CSM_SSH_TIMEOUT", 25))
 SSH_CONN_TIMEOUT = int(os.environ.get("CSM_SSH_CONN_TIMEOUT", 12))

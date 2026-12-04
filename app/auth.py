@@ -22,6 +22,7 @@ from .settings import (
     SESSION_COOKIE,
     SESSION_IDLE_SECONDS,
     SESSION_TTL_SECONDS,
+    TRUST_PROXY,
 )
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12)
@@ -41,9 +42,12 @@ def verify_password(password: str, hashed: str) -> bool:
 
 
 def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()[:45]
+    """آدرس کلاینت؛ سرآیند X-Forwarded-For فقط با فعال بودن TRUST_PROXY
+    (استقرار پشت reverse proxy) پذیرفته می‌شود تا در حالت عادی قابل جعل نباشد."""
+    if TRUST_PROXY:
+        fwd = request.headers.get("x-forwarded-for", "")
+        if fwd:
+            return fwd.split(",")[0].strip()[:45]
     return (request.client.host if request.client else "")[:45]
 
 
@@ -150,29 +154,45 @@ def client_fingerprint(request: Request) -> dict[str, str]:
 
 # --------------------------------------------------------- محدودسازی ورود
 def is_locked(ip: str, username: str) -> int:
-    """در صورت قفل بودن، تعداد ثانیه باقی‌مانده را برمی‌گرداند."""
-    since = db.now() - LOGIN_WINDOW_SECONDS
-    row = db.query_one(
-        "SELECT COUNT(*) AS c, MAX(ts) AS last FROM login_attempts "
-        "WHERE ok=0 AND ts>? AND (ip=? OR username=?)",
-        (since, ip, username),
+    """در صورت قفل بودن، تعداد ثانیه باقی‌مانده را برمی‌گرداند.
+
+    قفل زمانی فعال می‌شود که حداقل LOGIN_MAX_ATTEMPTS شکست مؤثر (blocked=0)
+    داخل یک بازهٔ LOGIN_WINDOW_SECONDS ثانیه‌ای ثبت شده باشد و از آخرین شکستِ
+    همان موج هنوز LOGIN_LOCK_SECONDS نگذشته باشد. تلاش‌های انجام‌شده «در حین
+    قفل» با blocked=1 ثبت می‌شوند: در تاریخچه می‌مانند اما نه قفل را تمدید
+    می‌کنند و نه به تنهایی دلیل قفل تازه‌اند — بنابراین قفل با مهاجمِ مداوم
+    تمدید نمی‌شود و پس از پایان مدت واقعاً باز می‌شود.
+    """
+    lookback = LOGIN_WINDOW_SECONDS + LOGIN_LOCK_SECONDS
+    rows = db.query(
+        "SELECT ts FROM login_attempts "
+        "WHERE ok=0 AND COALESCE(blocked,0)=0 AND ts>? AND (ip=? OR username=?) "
+        "ORDER BY ts DESC LIMIT 500",
+        (db.now() - lookback, ip, username),
     )
-    if row and row["c"] >= LOGIN_MAX_ATTEMPTS:
-        elapsed = db.now() - (row["last"] or 0)
-        remaining = LOGIN_LOCK_SECONDS - elapsed
+    stamps = [r["ts"] for r in reversed(rows)]  # صعودی، حداکثر ۵۰۰ رکورد اخیر
+    burst_end = 0
+    j = 0
+    for i, ts in enumerate(stamps):
+        while stamps[i] - stamps[j] > LOGIN_WINDOW_SECONDS:
+            j += 1
+        if i - j + 1 >= LOGIN_MAX_ATTEMPTS:
+            burst_end = ts  # آخرین شکستِ عضو یک موج پُر
+    if burst_end:
+        remaining = LOGIN_LOCK_SECONDS - (db.now() - burst_end)
         if remaining > 0:
-            return remaining
+            return int(remaining)
     return 0
 
 
 def record_attempt(username: str, ok: bool, fingerprint: dict[str, str],
-                   reason: str = "") -> None:
+                   reason: str = "", blocked: bool = False) -> None:
     db.execute(
         "INSERT INTO login_attempts(username, ip, mac, hostname, user_agent, reason, "
-        "ok, ts) VALUES(?,?,?,?,?,?,?,?)",
+        "ok, ts, blocked) VALUES(?,?,?,?,?,?,?,?,?)",
         (username[:64], fingerprint.get("ip", ""), fingerprint.get("mac", ""),
          fingerprint.get("hostname", ""), fingerprint.get("user_agent", ""),
-         reason[:120], 1 if ok else 0, db.now()))
+         reason[:120], 1 if ok else 0, db.now(), 1 if blocked else 0))
     db.execute("DELETE FROM login_attempts WHERE ts < ?", (db.now() - 90 * 86400,))
 
 
