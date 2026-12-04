@@ -741,13 +741,23 @@ def _rule_row(key: str) -> dict[str, Any]:
     return out
 
 
+def effective_params(key: str) -> dict[str, Any]:
+    """مقادیر مؤثر پارامترهای یک قاعده (پیش‌فرض قاعده + تنظیمات کاربر)."""
+    meta = RULES.get(key)
+    if not meta:
+        return {}
+    row = _rule_row(key)
+    effective = {p: cfg["default"] for p, cfg in meta.params.items()}
+    effective.update({k: v for k, v in row["params"].items() if k in meta.params})
+    return effective
+
+
 def list_rules() -> list[dict[str, Any]]:
     """فهرست همه قواعد به‌همراه وضعیت فعال/غیرفعال و مقادیر مؤثر."""
     out = []
     for key, meta in RULES.items():
         row = _rule_row(key)
-        effective = {p: cfg["default"] for p, cfg in meta.params.items()}
-        effective.update({k: v for k, v in row["params"].items() if k in meta.params})
+        effective = effective_params(key)
         active_count = db.query_one(
             "SELECT COUNT(*) c FROM alerts WHERE rule_key=? AND status != 'resolved'",
             (key,))["c"]

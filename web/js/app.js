@@ -660,6 +660,18 @@ async function handleAction(action, el, ev) {
       window.open(`/api/devices/${State.deviceId}/report/${el.getAttribute('data-kind')}?format=csv&source=${src}`, '_blank');
       break;
     }
+    case 'report-xlsx': {
+      if (!State.deviceId) { toast('ابتدا دستگاه را انتخاب کنید.', 'warn'); break; }
+      const src = (document.getElementById('reportSource') || {}).value || 'device';
+      window.open(`/api/devices/${State.deviceId}/report/${el.getAttribute('data-kind')}?format=xlsx&source=${src}`, '_blank');
+      break;
+    }
+    case 'fleet-xlsx':
+      window.open(`/api/reports/${el.getAttribute('data-kind')}/xlsx`, '_blank');
+      break;
+    case 'print-page':
+      window.print();
+      break;
 
     /* ---------- زنده ---------- */
     case 'live-refresh':

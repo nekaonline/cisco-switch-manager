@@ -182,6 +182,39 @@ echo "$R" | grep -q "detail" && ok "ورودی مخرب در نام میزبان
 R=$(put "/api/devices/$ID/intent" '{"patch":{"management":{"mgmt_ip":"999.1.1.1"}}}')
 echo "$R" | grep -q "detail" && ok "آدرس IP نامعتبر رد شد" || bad "اعتبارسنجی IP" "$R"
 
+say "گزارش‌های مدیریتی تازه و خروجی XLSX"
+R=$(get /api/reports/loops)
+[ "$(echo "$R" | jq_ "'cycle_count' in d")" = "True" ] \
+  && ok "گزارش تشخیص حلقه (توپولوژی + هشدار MAC)" || bad "گزارش حلقه" "$R"
+R=$(get /api/reports/sfp)
+[ "$(echo "$R" | jq_ "'total' in d and 'items' in d")" = "True" ] \
+  && ok "گزارش وضعیت SFP و لینک فیبر" || bad "گزارش SFP" "$R"
+R=$(get /api/reports/links)
+[ "$(echo "$R" | jq_ "'summary' in d and 'items' in d")" = "True" ] \
+  && ok "گزارش وضعیت لینک و آپلینک‌ها" || bad "گزارش لینک" "$R"
+R=$(get /api/reports/alerts)
+[ "$(echo "$R" | jq_ "'summary' in d and 'items' in d")" = "True" ] \
+  && ok "گزارش هشدارهای فعال" || bad "گزارش هشدار" "$R"
+for KIND in firmware trunk-compliance hardware-health; do
+  CODE=$(curl -s -o /tmp/_rx.xlsx -w '%{http_code}' -b "$CK" \
+         "$B/api/reports/$KIND/xlsx")
+  if [ "$CODE" = "200" ] && head -c2 /tmp/_rx.xlsx | grep -q PK; then
+    ok "دانلود XLSX گزارش ناوگان: $KIND"
+  else
+    bad "XLSX ناوگان" "$KIND — کد $CODE"
+  fi
+done
+for KIND in ports vlans security changes; do
+  CODE=$(curl -s -o /tmp/_rx.xlsx -w '%{http_code}' -b "$CK" \
+         "$B/api/devices/$ID/report/$KIND?format=xlsx")
+  if [ "$CODE" = "200" ] && head -c2 /tmp/_rx.xlsx | grep -q PK; then
+    ok "دانلود XLSX گزارش دستگاه: $KIND"
+  else
+    bad "XLSX دستگاه" "$KIND — کد $CODE"
+  fi
+done
+rm -f /tmp/_rx.xlsx
+
 printf '\n\033[1m نتیجه: %d موفق، %d ناموفق\033[0m\n' "$PASS" "$FAIL"
 rm -f "$CK" /tmp/_imp.json
 [ "$FAIL" -eq 0 ]
