@@ -605,6 +605,7 @@ Environment="CSM_HOST=127.0.0.1"
 Environment="CSM_PORT=8080"
 Environment="CSM_COOKIE_SECURE=1"
 Environment="CSM_FRAME_ANCESTORS='none'"
+Environment="CSM_TRUST_PROXY=1"
 Environment="CSM_MASTER_KEY=<عبارت-عبور-قوی-و-یکتا>"
 ExecStart=/opt/cisco-switch-manager/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8080
 Restart=on-failure
@@ -679,6 +680,11 @@ server {
 
 > `proxy_read_timeout` را کمتر از ۳۰۰ ثانیه نگذارید؛ بازخوانی و اعمال روی سوئیچ‌های
 > بزرگ ممکن است چند دقیقه طول بکشد.
+
+> وقتی سامانه از پشت Nginx (یا هر reverse proxy دیگر) اجرا می‌شود، متغیر
+> `CSM_TRUST_PROXY=1` را تنظیم کنید تا آدرس واقعی کاربر از سرآیند
+> `X-Forwarded-For` خوانده شود؛ در حالت پیش‌فرض (برای امنیت در برابر جعل)
+> فقط آدرس مستقیم اتصال لحاظ می‌شود.
 
 ---
 

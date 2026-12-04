@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any
 
@@ -21,6 +22,9 @@ from .cryptobox import decrypt
 ALERT_CHECK_INTERVAL = 120  # هر دو دقیقه، مستقل از بازه پشتیبان‌گیری
 TELEMETRY_MIN_INTERVAL_MINUTES = 5  # حداقل فاصله مجاز، برای جلوگیری از فشار به دستگاه‌ها
 RETENTION_CLEANUP_INTERVAL = 86400  # یک‌بار در روز، پاک‌سازی سابقه قدیمی
+
+# خطاهای حلقهٔ پس‌زمینه بی‌صدا بلعیده نمی‌شوند؛ در لاگ uvicorn دیده می‌شوند.
+_log = logging.getLogger("csm.scheduler")
 
 _thread: threading.Thread | None = None
 _stop = threading.Event()
@@ -159,7 +163,7 @@ def _loop() -> None:  # pragma: no cover - رشته پس‌زمینه
                 if db.now() - last >= hours * 3600:
                     run_once("زمان‌بندی")
         except Exception:
-            pass
+            _log.exception("خطا در بخش پشتیبان‌گیری زمان‌بند")
         try:
             if db.get_setting("alerts_enabled", True):
                 interval = int(db.get_setting("alert_eval_interval", ALERT_CHECK_INTERVAL)
@@ -168,7 +172,7 @@ def _loop() -> None:  # pragma: no cover - رشته پس‌زمینه
                 if db.now() - last_eval >= interval:
                     alerts.evaluate_all()
         except Exception:
-            pass
+            _log.exception("خطا در بخش ارزیابی هشدارها")
         try:
             if db.get_setting("telemetry_auto_enabled", False):
                 interval = max(TELEMETRY_MIN_INTERVAL_MINUTES,
@@ -178,13 +182,13 @@ def _loop() -> None:  # pragma: no cover - رشته پس‌زمینه
                 if db.now() - last_tel >= interval:
                     run_telemetry_once()
         except Exception:
-            pass
+            _log.exception("خطا در بخش پایش تله‌متری")
         try:
             last_cleanup = int(db.get_setting("retention_cleanup_last_run", 0) or 0)
             if db.now() - last_cleanup >= RETENTION_CLEANUP_INTERVAL:
                 _run_retention_cleanup()
         except Exception:
-            pass
+            _log.exception("خطا در بخش پاک‌سازی نگهداری داده‌ها")
         _stop.wait(CHECK_INTERVAL)
 
 

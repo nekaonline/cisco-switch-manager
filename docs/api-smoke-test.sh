@@ -120,6 +120,56 @@ N=$(get "/api/audit?limit=50" | jq_ "len(d['items'])")
 N=$(get "/api/dashboard" | jq_ "d['devices_total']")
 [ -n "$N" ] && ok "داشبورد — $N دستگاه" || bad "داشبورد" "پاسخ نامعتبر"
 
+say "دانلود نسخه پیکربندی (هدر ASCII)"
+SNID=$(get "/api/devices/$ID/snapshots" | jq_ "d['items'][0]['id']")
+CODE=$(curl -s -o /tmp/_snap.cfg -D /tmp/_snap.hdr -w '%{http_code}' -b "$CK" \
+        "$B/api/snapshots/$SNID/download")
+CD=$(grep -i '^content-disposition:' /tmp/_snap.hdr | tr -d '\r')
+if [ "$CODE" = "200" ] && [ -s /tmp/_snap.cfg ] && [ -n "$CD" ] \
+   && printf '%s' "$CD" | python3 -c "import sys; sys.exit(0 if sys.stdin.buffer.read().isascii() else 1)"; then
+  ok "دانلود نسخه ۲۰۰ با نام فایل ASCII"
+else
+  bad "دانلود نسخه" "کد $CODE · هدر: $CD"
+fi
+
+say "پوشاندن رمزها برای نقش بیننده"
+post /api/users '{"username":"viewer1","password":"View3r!Pass2024","role":"viewer","full_name":"بیننده آزمایشی"}' >/dev/null
+CKV="$(mktemp)"
+curl -s -c "$CKV" -X POST "$B/api/login" -H 'Content-Type: application/json' \
+  -d '{"username":"viewer1","password":"View3r!Pass2024"}' >/dev/null
+V=$(curl -s -b "$CKV" "$B/api/devices/$ID/intent" | jq_ "d['intent']['system'].get('enable_secret')")
+[ "$V" = "REDACTED-VIEWER-0000" ] && ok "مدل نیت برای بیننده ماسک شد" \
+  || bad "ماسک نیت" "$V"
+EXP=$(curl -s -b "$CKV" "$B/api/devices/$ID/export")
+if printf '%s' "$EXP" | grep -q 'Str0ng!Enable2024'; then
+  bad "خروجی تولیدشده" "رمز واقعی برای بیننده نشت کرد"
+else
+  ok "خروجی تولیدشده برای بیننده بدون رمز واقعی"
+fi
+RPT=$(curl -s -b "$CKV" "$B/api/devices/$ID/report/security?format=json")
+if printf '%s' "$RPT" | grep -q 'Str0ng!Enable2024'; then
+  bad "گزارش JSON" "رمز واقعی برای بیننده نشت کرد"
+else
+  ok "گزارش JSON برای بیننده بدون رمز واقعی"
+fi
+curl -s -b "$CKV" -o /tmp/_bk.zip "$B/api/devices/$ID/backup/export"
+if python3 -c "
+import zipfile, sys
+z = zipfile.ZipFile('/tmp/_bk.zip')
+blob = b''.join(z.read(n) for n in z.namelist())
+sys.exit(0 if b'Str0ng!Enable2024' in blob else 1)"; then
+  bad "بسته پشتیبان" "رمز واقعی برای بیننده نشت کرد"
+else
+  ok "بسته پشتیبان برای بیننده بدون رمز واقعی"
+fi
+EXP=$(get "/api/devices/$ID/export")
+if printf '%s' "$EXP" | grep -q 'Str0ng!Enable2024'; then
+  ok "خروجی مدیر همچنان حاوی رمز است (کارایی حفظ شد)"
+else
+  bad "خروجی مدیر" "رمز واقعی در خروجی مدیر یافت نشد"
+fi
+rm -f "$CKV" /tmp/_bk.zip /tmp/_snap.cfg /tmp/_snap.hdr
+
 say "کنترل‌های امنیتی سامانه"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/api/devices" \
         -H 'Content-Type: application/json' -d '{"name":"X"}')
