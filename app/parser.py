@@ -719,7 +719,10 @@ def parse_version(text: str) -> dict[str, str]:
     m = re.search(r"(?:Cisco IOS Software.*?Version|Version)\s+([\w.()]+)", text)
     if m:
         out["version"] = m.group(1).strip(",")
-    m = re.search(r"^(?:cisco|Model Number\s*:)\s*(\S+)", text, re.M | re.I)
+    # ترجیح به «Model Number:» سپس خط «cisco <مدل>» — با رد کردن بنر
+    # «Cisco IOS Software …» که کلمه IOS را به‌اشتباه مدل می‌کرد
+    m = (re.search(r"Model Number\s*:\s*(\S+)", text, re.I)
+         or re.search(r"^cisco\s+(?!IOS\b)(\S+)", text, re.M | re.I))
     if m:
         out["model"] = m.group(1)
     m = re.search(r"(?:System Serial Number|Processor board ID)\s*:?\s*(\S+)", text, re.I)

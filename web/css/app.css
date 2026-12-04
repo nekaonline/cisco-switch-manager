@@ -222,6 +222,16 @@ table.tbl tbody tr:hover{background:var(--surface-2)}
 table.tbl tbody tr:last-child td{border-bottom:none}
 table.tbl tr.sel{background:var(--primary-soft)}
 .empty{padding:44px 20px;text-align:center;color:var(--text-3);font-size:13px}
+
+/* ---------- چاپ گزارش‌ها (Ctrl+P / دکمه چاپ) ---------- */
+@media print{
+  .sidebar,.topbar,.scrim,.modal-bg,.toasts,.btn{display:none!important}
+  .content{padding:0!important;margin:0!important}
+  body{background:#fff!important}
+  .card{box-shadow:none!important;break-inside:avoid;border-color:#ddd}
+  .tbl-wrap{overflow:visible!important}
+  table{font-size:11px}
+}
 .empty .ic{opacity:.4;margin-bottom:10px}
 
 .kpi{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);

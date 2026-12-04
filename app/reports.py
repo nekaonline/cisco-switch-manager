@@ -425,3 +425,117 @@ def link_history_csv(events: list[dict]) -> str:
 
 def json_export(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+# ------------------------------------------------------------------ XLSX
+XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+PORTS_XLSX_COLS = ["پورت", "توضیح", "حالت", "VLAN", "VLAN صوت", "وضعیت",
+                   "Port-Security", "حداکثر MAC", "BPDU Guard", "DHCP Trust",
+                   "IP Source Guard", "802.1X"]
+FINDINGS_XLSX_COLS = ["شناسه", "عنوان", "شدت", "دسته", "توضیح", "مرجع",
+                      "تعداد موارد متأثر", "دستور اصلاح"]
+VLANS_XLSX_COLS = ["شناسه", "نام", "آدرس SVI", "تعداد پورت", "پورت‌های عضو"]
+CHANGES_XLSX_COLS = ["زمان", "کاربر", "نتیجه", "نوع", "تعداد دستور"]
+AUDIT_XLSX_COLS = ["زمان", "کاربر", "عملیات", "هدف", "جزئیات"]
+
+_MODE_FA = {"access": "دسترسی", "trunk": "ترانک", "routed": "لایه ۳", "svi": "SVI"}
+
+
+def ports_report_rows(ports: list[dict]) -> list[list[Any]]:
+    rows = []
+    for p in ports:
+        rows.append([
+            p.get("short") or p.get("name", ""), p.get("description", ""),
+            _MODE_FA.get(p.get("mode"), p.get("mode") or ""),
+            p.get("access_vlan") or p.get("native_vlan") or "",
+            p.get("voice_vlan") or "",
+            "خاموش" if p.get("shutdown") else "فعال",
+            "بله" if p.get("port_security") else "خیر", p.get("ps_maximum") or "",
+            "بله" if p.get("bpduguard") else "خیر",
+            "بله" if p.get("dhcp_snoop_trust") else "خیر",
+            "بله" if p.get("ip_source_guard") else "خیر",
+            "بله" if p.get("dot1x") else "خیر",
+        ])
+    return rows
+
+
+def findings_report_rows(findings: list[dict]) -> list[list[Any]]:
+    return [[f.get("rule_id", ""), f.get("title", ""), f.get("severity_fa", ""),
+             f.get("category_fa", ""), f.get("detail", ""),
+             f.get("reference", ""), f.get("affected_count", 0),
+             " ; ".join(f.get("remediation", []) or [])]
+            for f in findings]
+
+
+def vlan_report_rows(intent: dict) -> list[list[Any]]:
+    intent = normalize(intent)
+    rows = []
+    for v in intent["vlans"]["list"]:
+        members = [p["name"] for p in intent["interfaces"]["list"]
+                   if p.get("access_vlan") == v["id"]]
+        svi = v.get("svi") or {}
+        rows.append([v["id"], v.get("name", ""), svi.get("ip") or "",
+                     len(members), "، ".join(members[:40])])
+    return rows
+
+
+def changes_report_rows(changes: list[dict]) -> list[list[Any]]:
+    status_fa = {"ok": "موفق", "failed": "ناموفق", "rolled-back": "بازگردانده‌شده"}
+    mode_fa = {"apply": "اعمال روی دستگاه", "dry-run": "شبیه‌سازی"}
+    return [[jalali_datetime(c.get("created_at")), c.get("created_by", ""),
+             status_fa.get(c.get("status"), c.get("status", "")),
+             mode_fa.get(c.get("mode"), c.get("mode", "")),
+             len((c.get("commands") or "").splitlines())] for c in changes]
+
+
+def audit_report_rows(audit: list[dict]) -> list[list[Any]]:
+    return [[jalali_datetime(a.get("ts")), a.get("username", ""),
+             a.get("action", ""), a.get("target", ""),
+             (a.get("detail") or "")[:300]] for a in audit]
+
+
+def xlsx_bytes(title: str,
+               sheets: list[tuple[str, list[str], list[list[Any]]]]) -> bytes:
+    """تولید فایل XLSX (یک یا چند شیت) با هدر استایل‌دار و راست‌چین.
+
+    رشته‌هایی که با پیشوند فرمول (`= + - @` و…) شروع می‌شوند به‌عنوان متنِ خام
+    ذخیره می‌شوند تا اکسل آن‌ها را دستور اجرا نکند. عرض ستون‌ها بر اساس بلندترین
+    مقدار تنظیم و روی سطر اول فیلتر خودکار فعال می‌شود.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    wb.remove(wb.active)
+    wb.properties.title = title
+    header_fill = PatternFill("solid", fgColor="1E3A8A")
+    header_font = Font(bold=True, color="FFFFFF")
+    for sheet_name, columns, rows in sheets:
+        ws = wb.create_sheet(title=(sheet_name or "گزارش")[:31])
+        ws.sheet_view.rightToLeft = True
+        ws.append(list(columns))
+        for cell in ws[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        for row in rows:
+            ws.append(["" if v is None else v for v in row])
+        for row_cells in ws.iter_rows(min_row=2):
+            for cell in row_cells:
+                if isinstance(cell.value, str) and cell.value[:1] in _FORMULA_PREFIXES:
+                    cell.data_type = "s"  # متن خام؛ نه فرمول قابل اجرا
+        for idx, name in enumerate(columns, start=1):
+            longest = len(str(name))
+            for row in rows:
+                if idx - 1 < len(row) and row[idx - 1] is not None:
+                    longest = max(longest, len(str(row[idx - 1])))
+            ws.column_dimensions[get_column_letter(idx)].width = min(
+                max(longest + 4, 10), 60)
+        ws.freeze_panes = "A2"
+        if rows:
+            ws.auto_filter.ref = ws.dimensions
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

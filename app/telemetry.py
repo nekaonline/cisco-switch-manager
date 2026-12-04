@@ -196,6 +196,7 @@ SHOW_COMMANDS = {
     "memory": "show memory statistics",
     "environment": "show env all",
     "transceivers": "show interfaces transceiver",
+    "version": "show version",
 }
 
 
@@ -268,12 +269,76 @@ def ingest(device_id: int, outputs: dict[str, str],
     topology_count = _ingest_topology(device_id, outputs.get("cdp", ""))
     health_logged = _ingest_health(device_id, outputs)
     trans_count = _ingest_transceivers(device_id, outputs.get("transceivers", ""))
+    version_logged = _ingest_version(device_id, outputs.get("version", ""))
 
     return {"ports": len(rows), "events": events, "endpoints": seen_now,
             "up": sum(1 for r in rows if r["status"] == "connected"),
             "port_security_rows": psec_count, "traffic_rows": traffic_count,
             "topology_links": topology_count, "health_logged": health_logged,
-            "transceiver_rows": trans_count}
+            "transceiver_rows": trans_count, "version_logged": version_logged}
+
+
+def _ingest_version(device_id: int, raw: str) -> bool:
+    """به‌روزرسانی نسخه IOS و مدل دستگاه از خروجی «show version».
+
+    فقط وقتی خروجی واقعی و حاوی نسخه باشد دستگاه به‌روزرسانی می‌شود تا
+    داده‌های قبلی (مثلاً در دستگاه‌های آفلاین) از بین نروند.
+    """
+    if not raw:
+        return False
+    from .parser import parse_version
+    info = parse_version(raw)
+    if not info.get("version"):
+        return False
+    db.execute(
+        "UPDATE devices SET ios_version=?, "
+        "model=CASE WHEN model IS NULL OR model='' THEN ? ELSE model END "
+        "WHERE id=?", (info["version"], info.get("model", ""), device_id))
+    return True
+
+
+def find_topology_cycles(max_cycles: int = 50) -> list[list[int]]:
+    """تشخیص حلقه‌های ساده در گراف توپولوژی (CDP بین دستگاه‌های تحت مدیریت).
+
+    هر حقه یک‌بار و تنها وقتی ثبت می‌شود که کوچک‌ترین شناسهٔ گره‌هایش نقطهٔ
+    شروع DFS باشد؛ بنابراین جفت‌های دوطرفهٔ عادی (A↔B) حلقه محسوب نمی‌شوند
+    و هیچ حلقه‌ای دوبار گزارش نمی‌شود. خروجی: فهرست مسیرها (شناسه دستگاه‌ها).
+    """
+    adj: dict[int, set[int]] = {}
+    for link in db.query(
+            "SELECT device_id, neighbor_device_id FROM topology_links "
+            "WHERE neighbor_device_id IS NOT NULL"):
+        a, b = link["device_id"], link["neighbor_device_id"]
+        if a == b:
+            continue
+        adj.setdefault(a, set()).add(b)
+        adj.setdefault(b, set()).add(a)
+
+    cycles: list[list[int]] = []
+    seen: set[frozenset[int]] = set()
+
+    def dfs(start: int, node: int, path: list[int]) -> None:
+        if len(cycles) >= max_cycles:
+            return
+        for nb in adj.get(node, ()):
+            if nb < start:
+                continue
+            if nb == start:
+                if len(path) >= 3:
+                    key = frozenset(path)
+                    if key not in seen:
+                        seen.add(key)
+                        cycles.append(list(path))
+            elif nb not in path:
+                dfs(start, nb, path + [nb])
+                if len(cycles) >= max_cycles:
+                    return
+
+    for start in sorted(adj):
+        dfs(start, start, [start])
+        if len(cycles) >= max_cycles:
+            break
+    return cycles
 
 
 def _ingest_port_security(device_id: int, raw: str) -> int:

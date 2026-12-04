@@ -391,23 +391,15 @@ def api_meta(request: Request) -> dict[str, Any]:
 def _trunk_compliance() -> dict[int, dict[str, Any]]:
     """برای هر دستگاه بررسی می‌کند پورت‌هایی که طبق نقشه توپولوژی واقعی به یک
     سوئیچ دیگر متصل‌اند، در مدل نیت با نقش trunk/uplink تعریف شده باشند یا نه."""
-    intents_by_device: dict[int, dict[str, dict]] = {}
-    for row in db.query("SELECT device_id, payload FROM intents"):
-        try:
-            intent = json.loads(row["payload"])
-        except (json.JSONDecodeError, TypeError):
-            continue
-        ports = {p.get("name"): p for p in
-                (intent.get("interfaces", {}) or {}).get("list", []) or [] if p.get("name")}
-        intents_by_device[row["device_id"]] = ports
+    intents_by_device = _intent_port_roles()
 
     result: dict[int, dict[str, Any]] = {}
     links = db.query(
         "SELECT device_id, local_interface, neighbor_name FROM topology_links "
         "WHERE neighbor_device_id IS NOT NULL")
     for link in links:
-        ports = intents_by_device.get(link["device_id"], {})
-        role = (ports.get(link["local_interface"]) or {}).get("role", "")
+        role = intents_by_device.get(link["device_id"], {}).get(
+            link["local_interface"], "")
         entry = result.setdefault(link["device_id"], {"trunk_ok": True, "non_compliant": []})
         if role not in ("trunk", "uplink"):
             entry["trunk_ok"] = False
@@ -1256,21 +1248,47 @@ def api_report(device_id: int, kind: str, request: Request,
          "ps_maximum": p.get("ps_maximum")}
         for p in intent["interfaces"]["list"]]
 
+    def _changes_payload() -> tuple[list[dict], list[dict]]:
+        return (
+            db.rows_to_list(db.query(
+                "SELECT * FROM changes WHERE device_id=? "
+                "ORDER BY created_at DESC LIMIT 100", (device_id,))),
+            db.rows_to_list(db.query(
+                "SELECT * FROM audit_log WHERE target=? "
+                "ORDER BY ts DESC LIMIT 120", (row["name"],))))
+
     builders = {
         "security": lambda: reports.security_report_html(row, scan or {"findings": [], "counts": {}}),
         "ports": lambda: reports.ports_report_html(row, ports),
         "vlans": lambda: reports.vlan_report_html(row, intent),
         "compliance": lambda: reports.compliance_report_html(row, scan or {"findings": []}),
-        "changes": lambda: reports.changes_report_html(
-            row,
-            db.rows_to_list(db.query("SELECT * FROM changes WHERE device_id=? "
-                                     "ORDER BY created_at DESC LIMIT 100", (device_id,))),
-            db.rows_to_list(db.query("SELECT * FROM audit_log WHERE target=? "
-                                     "ORDER BY ts DESC LIMIT 120", (row["name"],)))),
+        "changes": lambda: reports.changes_report_html(row, *_changes_payload()),
     }
     if kind not in builders:
         raise HTTPException(status_code=404, detail="نوع گزارش نامعتبر است.")
 
+    if format == "xlsx":
+        if kind == "ports":
+            sheets = [("پورت‌ها", reports.PORTS_XLSX_COLS,
+                       reports.ports_report_rows(ports))]
+        elif kind in ("security", "compliance"):
+            sheets = [("یافته‌ها", reports.FINDINGS_XLSX_COLS,
+                       reports.findings_report_rows(scan.get("findings", [])))]
+        elif kind == "vlans":
+            sheets = [("VLANها", reports.VLANS_XLSX_COLS,
+                       reports.vlan_report_rows(intent))]
+        else:  # changes — دو برگه: تغییرات پیکربندی + رویدادهای حسابرسی
+            chg, aud = _changes_payload()
+            sheets = [("تغییرات", reports.CHANGES_XLSX_COLS,
+                       reports.changes_report_rows(chg)),
+                      ("حسابرسی", reports.AUDIT_XLSX_COLS,
+                       reports.audit_report_rows(aud))]
+        content = reports.xlsx_bytes(f"گزارش {kind}", sheets)
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        return Response(content, media_type=reports.XLSX_MEDIA,
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="report-{kind}-'
+                                 f'{device_id}-{stamp}.xlsx"'})
     if format == "csv":
         if kind == "ports":
             content = reports.ports_csv(ports)
@@ -1608,10 +1626,23 @@ def api_topology(request: Request) -> dict[str, Any]:
 
 
 # ============================================================ گزارش‌های مدیریتی
-@app.get("/api/reports/trunk-compliance")
-def api_report_trunk_compliance(request: Request) -> dict[str, Any]:
-    """گزارش انطباق پورت‌های متصل بین سوئیچ‌ها با نقش trunk/uplink."""
-    guard(request)
+def _intent_port_roles() -> dict[int, dict[str, str]]:
+    """نقش (role) هر پورت در نیت هر دستگاه، برای گزارش‌ها و بررسی‌های لینک."""
+    out: dict[int, dict[str, str]] = {}
+    for row in db.query("SELECT device_id, payload FROM intents"):
+        try:
+            intent = json.loads(row["payload"])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        out[row["device_id"]] = {
+            p.get("name"): p.get("role", "")
+            for p in (intent.get("interfaces", {}) or {}).get("list", []) or []
+            if p.get("name")}
+    return out
+
+
+def _trunk_compliance_report() -> dict[str, Any]:
+    """دادهٔ گزارش انطباق پورت‌های متصل بین سوئیچ‌ها با نقش trunk/uplink."""
     compliance = _trunk_compliance()
     devices = db.rows_to_list(
         db.query("SELECT id, name FROM devices ORDER BY name COLLATE NOCASE"))
@@ -1628,10 +1659,8 @@ def api_report_trunk_compliance(request: Request) -> dict[str, Any]:
             "items": items}
 
 
-@app.get("/api/reports/firmware")
-def api_report_firmware(request: Request) -> dict[str, Any]:
-    """گزارش موجودی نسخه IOS/firmware دستگاه‌ها و یکسانی با نسخه مرجع."""
-    guard(request)
+def _firmware_report() -> dict[str, Any]:
+    """دادهٔ گزارش موجودی نسخه IOS/firmware و یکسانی با نسخه مرجع."""
     rows = db.rows_to_list(db.query(
         "SELECT id, name, ios_version FROM devices WHERE host != '' "
         "ORDER BY name COLLATE NOCASE"))
@@ -1647,10 +1676,8 @@ def api_report_firmware(request: Request) -> dict[str, Any]:
     return {"reference_version": reference, "distinct_versions": len(items), "items": items}
 
 
-@app.get("/api/reports/hardware-health")
-def api_report_hardware_health(request: Request) -> dict[str, Any]:
-    """گزارش آخرین وضعیت CPU، حافظه و دمای همه دستگاه‌های دارای داده سلامت."""
-    guard(request)
+def _hardware_health_report() -> dict[str, Any]:
+    """دادهٔ گزارش آخرین وضعیت CPU، حافظه و دمای همه دستگاه‌ها."""
     devices = db.rows_to_list(
         db.query("SELECT id, name FROM devices ORDER BY name COLLATE NOCASE"))
     items = []
@@ -1663,6 +1690,229 @@ def api_report_hardware_health(request: Request) -> dict[str, Any]:
                       "temp_celsius": health["temp_celsius"], "ts": health["ts"]})
     items.sort(key=lambda x: -x["cpu_5m"])
     return {"items": items}
+
+
+def _sfp_report() -> dict[str, Any]:
+    """دادهٔ گزارش وضعیت فرستنده‌گیرنده‌های نوری (SFP) با آستانه‌های هشدار."""
+    rx_threshold = alerts.effective_params("sfp_rx_power_low").get("threshold_dbm", -15)
+    temp_threshold = alerts.effective_params("sfp_overheating").get("threshold_c", 70)
+    rows = db.rows_to_list(db.query(
+        "SELECT ts.device_id, ts.interface, ts.temp_c, ts.voltage, ts.current_ma, "
+        "ts.tx_dbm, ts.rx_dbm, ts.updated_at, d.name AS device_name "
+        "FROM transceiver_state ts JOIN devices d ON d.id = ts.device_id "
+        "ORDER BY d.name COLLATE NOCASE, ts.interface"))
+    items = []
+    for r in rows:
+        issues = []
+        if r["rx_dbm"] is not None and r["rx_dbm"] < rx_threshold:
+            issues.append("توان دریافتی پایین")
+        if r["temp_c"] is not None and r["temp_c"] > temp_threshold:
+            issues.append("دمای بالا")
+        items.append({**r, "healthy": not issues, "issues": issues})
+    return {"total": len(items),
+            "warning_count": sum(1 for i in items if not i["healthy"]),
+            "rx_threshold": rx_threshold, "temp_threshold": temp_threshold,
+            "items": items}
+
+
+def _loops_report() -> dict[str, Any]:
+    """دادهٔ گزارش تشخیص حلقه: چرخه‌های توپولوژی CDP + هشدارهای فعال حلقه."""
+    cycles = telemetry.find_topology_cycles()
+    names = {r["id"]: r["name"]
+             for r in db.query("SELECT id, name FROM devices")}
+    items = [{"size": len(cycle),
+              "devices": [names.get(i, f"دستگاه #{i}") for i in cycle]}
+             for cycle in cycles]
+    loop_alerts = [a for a in alerts.list_alerts(limit=500)
+                   if a["rule_key"] == "mac_flapping_loop" and a["status"] != "resolved"]
+    return {"cycle_count": len(items), "active_loop_alerts": len(loop_alerts),
+            "items": items, "alerts": loop_alerts}
+
+
+def _links_report() -> dict[str, Any]:
+    """دادهٔ گزارش وضعیت لینک پورت‌های ترانک/آپلینک + رویدادهای ۲۴ ساعت اخیر."""
+    roles = _intent_port_roles()
+    rows = db.rows_to_list(db.query(
+        "SELECT ls.device_id, ls.interface, ls.state, ls.since, ls.last_up, "
+        "ls.last_down, d.name AS device_name FROM link_state ls "
+        "JOIN devices d ON d.id = ls.device_id "
+        "ORDER BY d.name COLLATE NOCASE, ls.interface"))
+    items = []
+    for r in rows:
+        role = roles.get(r["device_id"], {}).get(r["interface"], "")
+        if role not in ("uplink", "trunk"):
+            continue
+        items.append({**r, "role": role, "is_down": r["state"] != "up"})
+    events_24h = sum(
+        row["c"] for row in db.query(
+            "SELECT COUNT(*) AS c FROM link_events WHERE ts >= ?",
+            (db.now() - 86400,)))
+    down = [i for i in items if i["is_down"]]
+    return {"summary": {"uplinks": len(items), "up": len(items) - len(down),
+                        "down": len(down), "events_24h": events_24h,
+                        "devices_with_down": len({i["device_id"] for i in down})},
+            "items": items}
+
+
+def _alerts_report() -> dict[str, Any]:
+    """دادهٔ گزارش هشدارهای فعال/تأییدشده (برطرف‌نشده)."""
+    items = [a for a in alerts.list_alerts(limit=500) if a["status"] != "resolved"]
+    counts = {sev: 0 for sev in alerts.SEVERITY_FA}
+    for a in items:
+        counts[a["severity"]] = counts.get(a["severity"], 0) + 1
+    return {"summary": counts, "total": len(items),
+            "active": sum(1 for a in items if a["status"] == "active"),
+            "acknowledged": sum(1 for a in items if a["status"] == "acknowledged"),
+            "items": items}
+
+
+_FLEET_REPORTS: dict[str, tuple[str, Any]] = {
+    "trunk-compliance": ("گزارش انطباق ترانک آپلینک‌ها", _trunk_compliance_report),
+    "firmware": ("گزارش موجودی نسخه IOS / Firmware", _firmware_report),
+    "hardware-health": ("گزارش سلامت سخت‌افزار ناوگان", _hardware_health_report),
+    "sfp": ("گزارش وضعیت فرستنده‌گیرنده‌های نوری (SFP)", _sfp_report),
+    "loops": ("گزارش تشخیص حلقه شبکه", _loops_report),
+    "links": ("گزارش وضعیت لینک و آپلینک‌ها", _links_report),
+    "alerts": ("گزارش هشدارهای فعال", _alerts_report),
+}
+
+_LINK_STATE_FA = {"up": "بالا", "down": "پایین", "err-disabled": "Err-Disabled"}
+_ALERT_STATUS_FA = {"active": "فعال", "acknowledged": "تأییدشده",
+                    "resolved": "برطرف‌شده"}
+
+
+def _fleet_xlsx_sheets(kind: str, p: dict[str, Any]
+                       ) -> list[tuple[str, list[str], list[list[Any]]]]:
+    """تبدیل دادهٔ خام یک گزارش ناوگان به برگه‌های XLSX (ستون‌های فارسی)."""
+    if kind == "trunk-compliance":
+        rows = [[i["device_name"], "منطبق" if i["trunk_ok"] else "غیرمنطبق",
+                 "، ".join(f"{n['interface']} ← {n.get('neighbor') or '—'} "
+                           f"(نقش: {n['role']})" for n in i["non_compliant"]) or "—"]
+                for i in p["items"]]
+        return [("ترانک آپلینک", ["دستگاه", "وضعیت", "پورت‌های غیرمنطبق"], rows)]
+    if kind == "firmware":
+        rows = [[g["version"], g["count"],
+                 "، ".join(d["device_name"] for d in g["devices"]),
+                 "بله" if g["is_reference"] else "خیر"] for g in p["items"]]
+        return [("نسخه IOS", ["نسخه IOS", "تعداد دستگاه", "دستگاه‌ها", "نسخه مرجع"], rows)]
+    if kind == "hardware-health":
+        rows = [[h["device_name"], h["cpu_5m"], h["mem_used_pct"],
+                 "" if h["temp_celsius"] is None else h["temp_celsius"],
+                 reports.jalali_datetime(h["ts"]) if h["ts"] else ""]
+                for h in p["items"]]
+        return [("سلامت سخت‌افزار",
+                 ["دستگاه", "CPU پنج‌دقیقه‌ای (%)", "حافظه (%)", "دما (°C)",
+                  "آخرین نمونه"], rows)]
+    if kind == "sfp":
+        rows = [[i["device_name"], i["interface"],
+                 "" if i["temp_c"] is None else i["temp_c"],
+                 "" if i["voltage"] is None else i["voltage"],
+                 "" if i["current_ma"] is None else i["current_ma"],
+                 "" if i["tx_dbm"] is None else i["tx_dbm"],
+                 "" if i["rx_dbm"] is None else i["rx_dbm"],
+                 "سالم" if i["healthy"] else "هشدار",
+                 "؛ ".join(i["issues"]) or "—",
+                 reports.jalali_datetime(i["updated_at"])] for i in p["items"]]
+        return [("SFP", ["دستگاه", "پورت", "دما (°C)", "ولتاژ (V)", "جریان (mA)",
+                         "Tx (dBm)", "Rx (dBm)", "وضعیت", "ملاحظات",
+                         "آخرین به‌روزرسانی"], rows)]
+    if kind == "loops":
+        sheets: list[tuple[str, list[str], list[list[Any]]]] = [(
+            "حلقه‌های توپولوژی",
+            ["شماره", "تعداد دستگاه", "مسیر حلقه"],
+            [[idx, c["size"], " ← ".join(c["devices"])]
+             for idx, c in enumerate(p["items"], 1)])]
+        if p["alerts"]:
+            sheets.append((
+                "هشدارهای حلقه",
+                ["شدت", "عنوان", "دستگاه", "وضعیت", "زمان", "توضیح"],
+                [[a["severity_fa"], a["title"], a.get("device_name") or "—",
+                  _ALERT_STATUS_FA.get(a["status"], a["status"]),
+                  reports.jalali_datetime(a["created_at"]), a.get("detail", "")]
+                 for a in p["alerts"]]))
+        return sheets
+    if kind == "links":
+        rows = [[i["device_name"], i["interface"], i["role"],
+                 _LINK_STATE_FA.get(i["state"], i["state"]),
+                 reports.jalali_datetime(i["since"]) if i.get("since") else "",
+                 reports.jalali_datetime(i["last_up"]) if i.get("last_up") else "",
+                 reports.jalali_datetime(i["last_down"]) if i.get("last_down") else ""]
+                for i in p["items"]]
+        return [("وضعیت لینک", ["دستگاه", "پورت", "نقش", "وضعیت", "از",
+                                "آخرین روشن", "آخرین خاموش"], rows)]
+    if kind == "alerts":
+        rows = [[a["severity_fa"], a["title"], a.get("device_name") or "—",
+                 a.get("category_fa", ""),
+                 _ALERT_STATUS_FA.get(a["status"], a["status"]),
+                 reports.jalali_datetime(a["created_at"]), a.get("detail", "")]
+                for a in p["items"]]
+        return [("هشدارها", ["شدت", "عنوان", "دستگاه", "دسته", "وضعیت", "زمان",
+                             "توضیح"], rows)]
+    return []
+
+
+@app.get("/api/reports/trunk-compliance")
+def api_report_trunk_compliance(request: Request) -> dict[str, Any]:
+    """گزارش انطباق پورت‌های متصل بین سوئیچ‌ها با نقش trunk/uplink."""
+    guard(request)
+    return _trunk_compliance_report()
+
+
+@app.get("/api/reports/firmware")
+def api_report_firmware(request: Request) -> dict[str, Any]:
+    """گزارش موجودی نسخه IOS/firmware دستگاه‌ها و یکسانی با نسخه مرجع."""
+    guard(request)
+    return _firmware_report()
+
+
+@app.get("/api/reports/hardware-health")
+def api_report_hardware_health(request: Request) -> dict[str, Any]:
+    """گزارش آخرین وضعیت CPU، حافظه و دمای همه دستگاه‌های دارای داده سلامت."""
+    guard(request)
+    return _hardware_health_report()
+
+
+@app.get("/api/reports/sfp")
+def api_report_sfp(request: Request) -> dict[str, Any]:
+    """گزارش وضعیت فرستنده‌گیرنده‌های نوری (SFP) و لینک‌های فیبر ناوگان."""
+    guard(request)
+    return _sfp_report()
+
+
+@app.get("/api/reports/loops")
+def api_report_loops(request: Request) -> dict[str, Any]:
+    """گزارش تشخیص حلقه در نقشه توپولوژی و هشدارهای فعال حلقه."""
+    guard(request)
+    return _loops_report()
+
+
+@app.get("/api/reports/links")
+def api_report_links(request: Request) -> dict[str, Any]:
+    """گزارش وضعیت لینک پورت‌های ترانک/آپلینک و رویدادهای ۲۴ ساعت اخیر."""
+    guard(request)
+    return _links_report()
+
+
+@app.get("/api/reports/alerts")
+def api_report_alerts(request: Request) -> dict[str, Any]:
+    """گزارش هشدارهای برطرف‌نشده (فعال و تأییدشده) به تفکیک شدت."""
+    guard(request)
+    return _alerts_report()
+
+
+@app.get("/api/reports/{kind}/xlsx")
+def api_report_fleet_xlsx(kind: str, request: Request) -> Response:
+    """خروجی XLSX هر یک از گزارش‌های ناوگان (هدر استایل‌دار، راست‌چین، فیلتردار)."""
+    guard(request)
+    entry = _FLEET_REPORTS.get(kind)
+    if not entry:
+        raise HTTPException(status_code=404, detail="نوع گزارش نامعتبر است.")
+    title, data_fn = entry
+    content = reports.xlsx_bytes(title, _fleet_xlsx_sheets(kind, data_fn()))
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    return Response(content, media_type=reports.XLSX_MEDIA,
+                    headers={"Content-Disposition":
+                             f'attachment; filename="report-{kind}-{stamp}.xlsx"'})
 
 
 # ====================================================== پیکربندی طلایی

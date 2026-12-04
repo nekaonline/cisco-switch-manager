@@ -964,11 +964,21 @@ Views.history = async () => {
 
 /* ============================ گزارش‌ها ============================ */
 Views.reports = async () => {
-  const [trunkRep, fwRep, hwRep] = await Promise.all([
-    apiTry('/api/reports/trunk-compliance', {}, null),
-    apiTry('/api/reports/firmware', {}, null),
-    apiTry('/api/reports/hardware-health', {}, null),
-  ]);
+  const [trunkRep, fwRep, hwRep, sfpRep, loopRep, linkRep, alertRep] =
+    await Promise.all([
+      apiTry('/api/reports/trunk-compliance', {}, null),
+      apiTry('/api/reports/firmware', {}, null),
+      apiTry('/api/reports/hardware-health', {}, null),
+      apiTry('/api/reports/sfp', {}, null),
+      apiTry('/api/reports/loops', {}, null),
+      apiTry('/api/reports/links', {}, null),
+      apiTry('/api/reports/alerts', {}, null),
+    ]);
+
+  const xlsxBtn = (kind) => `<button class="btn sm ghost"
+    data-act="fleet-xlsx" data-kind="${kind}">⬇ XLSX</button>`;
+  const printBtn = `<button class="btn sm ghost"
+    data-act="print-page">🖨 چاپ</button>`;
 
   const trunkItems = (trunkRep && trunkRep.items) || [];
   const trunkRows = trunkItems.map((t) => `<tr>
@@ -994,11 +1004,46 @@ Views.reports = async () => {
     <td class="mono">${h.temp_celsius != null ? `${fa(h.temp_celsius)}°C` : '—'}</td>
     <td class="fs-s txt-3">${timeAgo(h.ts)}</td></tr>`).join('');
 
+  const sfpItems = (sfpRep && sfpRep.items) || [];
+  const sfpRows = sfpItems.map((t) => `<tr>
+    <td>${esc(t.device_name)}</td>
+    <td class="mono">${esc(t.interface)}</td>
+    <td class="mono">${t.temp_c != null ? `${fa(t.temp_c)}°C` : '—'}</td>
+    <td class="mono">${t.tx_dbm != null ? fa(t.tx_dbm) : '—'}</td>
+    <td class="mono">${t.rx_dbm != null ? fa(t.rx_dbm) : '—'}</td>
+    <td>${t.healthy ? '<span class="badge ok">سالم</span>'
+    : `<span class="badge danger">${esc(t.issues.join('، '))}</span>`}</td></tr>`).join('');
+
+  const loopItems = (loopRep && loopRep.items) || [];
+  const loopRows = loopItems.map((c, i) => `<tr>
+    <td>${fa(i + 1)}</td>
+    <td class="mono">${fa(c.size)}</td>
+    <td>${c.devices.map((d) => esc(d)).join(' ← ')}</td></tr>`).join('');
+
+  const linkSummary = (linkRep && linkRep.summary) || {};
+  const linkItems = (linkRep && linkRep.items) || [];
+  const linkRows = linkItems.map((l) => `<tr>
+    <td>${esc(l.device_name)}</td>
+    <td class="mono">${esc(l.interface)}</td>
+    <td>${l.role === 'trunk' ? 'ترانک' : 'آپلینک'}</td>
+    <td>${l.is_down ? '<span class="badge danger">پایین</span>'
+    : '<span class="badge ok">بالا</span>'}</td>
+    <td class="fs-s txt-3">${timeAgo(l.since)}</td></tr>`).join('');
+
+  const alertItems = (alertRep && alertRep.items) || [];
+  const alertRows = alertItems.slice(0, 50).map((a) => `<tr>
+    <td><span class="badge ${esc(a.severity)}">${esc(a.severity_fa)}</span></td>
+    <td class="fs-s">${esc(a.title)}</td>
+    <td>${esc(a.device_name || '—')}</td>
+    <td class="fs-s">${esc(a.category_fa)}</td>
+    <td class="fs-s txt-3">${timeAgo(a.created_at)}</td></tr>`).join('');
+
   const fleetReports = `
   <div class="card"><div class="card-h"><h2>گزارش انطباق ترانک آپلینک‌ها</h2>
     <div class="d">بررسی اینکه پورت‌های متصل بین دو سوئیچ (طبق نقشه توپولوژی CDP) به‌صورت
       trunk یا uplink تنظیم شده‌اند یا خیر.
-      ${trunkRep ? ` — ${fa(trunkRep.non_compliant_count)} دستگاه از ${fa(trunkRep.total)} غیرمنطبق` : ''}</div></div>
+      ${trunkRep ? ` — ${fa(trunkRep.non_compliant_count)} دستگاه از ${fa(trunkRep.total)} غیرمنطبق` : ''}</div>
+    <span class="sp"></span>${xlsxBtn('trunk-compliance')}${printBtn}</div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr>
       <th>دستگاه</th><th>وضعیت</th><th>پورت‌های غیرمنطبق</th>
     </tr></thead><tbody>${trunkRows
@@ -1007,7 +1052,8 @@ Views.reports = async () => {
 
   <div class="card"><div class="card-h"><h2>گزارش موجودی نسخه IOS / Firmware</h2>
     <div class="d">گروه‌بندی دستگاه‌ها بر اساس نسخه IOS؛ در صورت تعیین «نسخه مرجع» در
-      تنظیمات، ناهمگونی نسخه‌ها مشخص می‌شود.</div></div>
+      تنظیمات، ناهمگونی نسخه‌ها مشخص می‌شود. نسخه‌ها با هر پایش تله‌متری تازه می‌شوند.</div>
+    <span class="sp"></span>${xlsxBtn('firmware')}${printBtn}</div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr>
       <th>نسخه IOS</th><th>تعداد دستگاه</th><th>دستگاه‌ها</th>
     </tr></thead><tbody>${fwRows
@@ -1015,11 +1061,55 @@ Views.reports = async () => {
     </tbody></table></div></div>
 
   <div class="card"><div class="card-h"><h2>گزارش سلامت سخت‌افزار ناوگان</h2>
-    <div class="d">آخرین اشغال CPU، حافظه و دمای هر دستگاه دارای داده سلامت.</div></div>
+    <div class="d">آخرین اشغال CPU، حافظه و دمای هر دستگاه دارای داده سلامت.</div>
+    <span class="sp"></span>${xlsxBtn('hardware-health')}${printBtn}</div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr>
       <th>دستگاه</th><th>CPU</th><th>حافظه</th><th>دما</th><th>آخرین نمونه</th>
     </tr></thead><tbody>${hwRows
     || '<tr><td colspan="5" class="empty">هنوز نمونه سلامتی ثبت نشده است</td></tr>'}
+    </tbody></table></div></div>
+
+  <div class="card"><div class="card-h"><h2>گزارش فرستنده‌گیرنده‌های نوری (SFP) و لینک فیبر</h2>
+    <div class="d">دمای ماژول‌ها و توان نوری دریافتی (Rx) با آستانه‌های هشدار
+      ${sfpRep ? `${fa(sfpRep.rx_threshold)} dBm و ${fa(sfpRep.temp_threshold)}°C — `
+      : ''}${sfpRep ? `${fa(sfpRep.warning_count)} هشدار از ${fa(sfpRep.total)} ماژول فعال` : ''}</div>
+    <span class="sp"></span>${xlsxBtn('sfp')}${printBtn}</div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>دستگاه</th><th>پورت</th><th>دما</th><th>Tx (dBm)</th><th>Rx (dBm)</th>
+      <th>وضعیت</th>
+    </tr></thead><tbody>${sfpRows
+    || '<tr><td colspan="6" class="empty">داده SFP ثبت نشده است؛ «پایش اکنون» را اجرا کنید</td></tr>'}
+    </tbody></table></div></div>
+
+  <div class="card"><div class="card-h"><h2>گزارش تشخیص حلقه شبکه</h2>
+    <div class="d">جست‌وجوی چرخه در نقشه توپولوژی CDP بین دستگاه‌های تحت مدیریت
+      ${loopRep ? ` — ${fa(loopRep.cycle_count)} حلقه توپولوژی و ${fa(loopRep.active_loop_alerts)} هشدار فعال جابه‌جایی MAC` : ''}</div>
+    <span class="sp"></span>${xlsxBtn('loops')}${printBtn}</div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>شماره</th><th>تعداد دستگاه</th><th>مسیر حلقه</th>
+    </tr></thead><tbody>${loopRows
+    || '<tr><td colspan="3" class="empty">حلقه‌ای در نقشه توپولوژی شناسایی نشد 🎉</td></tr>'}
+    </tbody></table></div></div>
+
+  <div class="card"><div class="card-h"><h2>گزارش وضعیت لینک و آپلینک‌ها</h2>
+    <div class="d">وضعیت پورت‌های ترانک/آپلینک بر اساس آخرین پایش
+      ${linkRep ? ` — کل: ${fa(linkSummary.uplinks || 0)} · بالا: ${fa(linkSummary.up || 0)}
+      · پایین: ${fa(linkSummary.down || 0)} · رویداد ۲۴ ساعت اخیر: ${fa(linkSummary.events_24h || 0)}` : ''}</div>
+    <span class="sp"></span>${xlsxBtn('links')}${printBtn}</div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>دستگاه</th><th>پورت</th><th>نقش</th><th>وضعیت</th><th>از</th>
+    </tr></thead><tbody>${linkRows
+    || '<tr><td colspan="5" class="empty">پورت آپلینک/ترانک با داده لینک شناسایی نشده است</td></tr>'}
+    </tbody></table></div></div>
+
+  <div class="card"><div class="card-h"><h2>گزارش هشدارهای فعال</h2>
+    <div class="d">هشدارهای برطرف‌نشده به تفکیک شدت
+      ${alertRep ? ` — ${fa(alertRep.active)} فعال و ${fa(alertRep.acknowledged)} تأییدشده` : ''}</div>
+    <span class="sp"></span>${xlsxBtn('alerts')}${printBtn}</div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>شدت</th><th>عنوان</th><th>دستگاه</th><th>دسته</th><th>زمان</th>
+    </tr></thead><tbody>${alertRows
+    || '<tr><td colspan="5" class="empty">هشدار برطرف‌نشده‌ای وجود ندارد 🎉</td></tr>'}
     </tbody></table></div></div>`;
 
   if (!State.deviceId) return fleetReports + noDevice();
@@ -1032,7 +1122,8 @@ Views.reports = async () => {
     { id: 'changes', title: 'تاریخچه تغییرات', desc: 'تمام تغییرات پیکربندی و رویدادهای حسابرسی', icon: '🕓', csv: false },
   ];
   return fleetReports + `<div class="card"><div class="card-h"><h2>گزارش‌های دستگاه انتخاب‌شده</h2>
-    <div class="d">گزارش‌ها به زبان فارسی، راست‌چین و آماده چاپ تولید می‌شوند.</div></div>
+    <div class="d">گزارش‌ها به زبان فارسی، راست‌چین و آماده چاپ تولید می‌شوند.</div>
+    <span class="sp"></span>${printBtn}</div>
     <div class="field" style="max-width:420px"><label>مبنای گزارش</label>
       <select id="reportSource">
         <option value="device">آخرین پیکربندی خوانده‌شده از دستگاه</option>
@@ -1044,10 +1135,12 @@ Views.reports = async () => {
         <div><div class="ttl">${esc(k.title)}</div><div class="sub">${esc(k.desc)}</div></div>
         <span class="sp"></span>
         <button class="btn sm primary" data-act="report-open" data-kind="${k.id}">مشاهده</button>
+        <button class="btn sm ghost" data-act="report-xlsx" data-kind="${k.id}">XLSX</button>
         ${k.csv ? `<button class="btn sm ghost" data-act="report-csv" data-kind="${k.id}">CSV</button>` : ''}
       </div>`).join('')}</div>
     <div class="alert info mt"><span class="ic">🖨️</span><div>
-      گزارش در زبانه جدید باز می‌شود؛ با Ctrl+P می‌توانید آن را به PDF تبدیل کنید.</div></div>
+      گزارش در زبانه جدید باز می‌شود؛ با Ctrl+P می‌توانید آن را به PDF تبدیل کنید.
+      خروجی XLSX همه گزارش‌ها (ناوگان و دستگاه) با دکمهٔ XLSX قابل دانلود است.</div></div>
   </div>`;
 };
 
