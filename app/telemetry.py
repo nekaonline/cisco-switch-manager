@@ -17,7 +17,7 @@ import re
 import socket
 from typing import Any
 
-from . import db
+from . import db, platforms
 from . import device as dev
 from . import validators as V
 
@@ -110,8 +110,8 @@ def build_endpoint_index(device_outputs: dict[str, str]) -> dict[str, list[dict[
     سوئیچ، هاب یا روتر غیرمجاز پشت پورت وصل شده. بنابراین نتیجه برای هر
     اینترفیس یک فهرست است، نه یک دستگاه تکی.
     """
-    from .parser import parse_mac_table
     from .device import parse_cdp_neighbors
+    from .parser import parse_mac_table
 
     by_mac: dict[str, dict[str, Any]] = {}
     cdp_by_iface: dict[str, dict[str, Any]] = {}
@@ -183,34 +183,56 @@ def reverse_dns(ip: str, timeout: float = 0.4) -> str:
 
 
 # ------------------------------------------------------------- جمع‌آوری
-SHOW_COMMANDS = {
-    "status": "show interfaces status",
-    "mac_table": "show mac address-table",
-    "dhcp_binding": "show ip dhcp snooping binding",
-    "device_tracking": "show device-tracking database",
-    "arp": "show ip arp",
-    "cdp": "show cdp neighbors detail",
-    "port_security": "show port-security",
-    "interfaces": "show interfaces",
-    "cpu": "show processes cpu",
-    "memory": "show memory statistics",
-    "environment": "show env all",
-    "transceivers": "show interfaces transceiver",
-    "version": "show version",
-}
+CISCO_TELEMETRY_OPERATIONS = (
+    "status", "mac_table", "dhcp_binding", "device_tracking", "arp", "cdp",
+    "port_security", "interfaces", "cpu", "memory", "environment",
+    "transceivers", "version",
+)
+# On Huawei, collect only operations that have a platform-specific dispatch and
+# a parser fixture. These fixtures are not evidence of compatibility with an
+# unverified VRP release or physical S5735/S5736 hardware.
+HUAWEI_TELEMETRY_OPERATIONS = ("status", "mac_table", "cdp", "version")
 
 
 def collect(device_row: dict[str, Any], password: str, secret: str,
             resolve_dns: bool = False) -> dict[str, Any]:
-    """اتصال به دستگاه، خواندن وضعیت پورت‌ها و ثبت تغییرات لینک."""
+    """اتصال به دستگاه، خواندن وضعیت پورت‌ها و ثبت تغییرات لینک.
+
+    برای Huawei عمداً فقط وضعیت اینترفیس، جدول MAC، همسایه‌های LLDP و نسخه
+    خوانده می‌شوند؛ parserهای باقی‌مانده Ciscoمحورند و دادهٔ VRP را معتبر
+    تفسیر نمی‌کنند. عملیات کنارگذاشته‌شده به caller گزارش می‌شود.
+    """
+    vendor = platforms.vendor_for_device_type(device_row.get("device_type"))
+    if vendor not in ("cisco", "huawei"):
+        raise dev.DeviceError("نوع پلتفرم دستگاه ناشناخته است؛ فرمانی ارسال نشد.")
+    is_huawei = vendor == "huawei"
+    operations = HUAWEI_TELEMETRY_OPERATIONS if is_huawei else CISCO_TELEMETRY_OPERATIONS
+    not_collected = ([key for key in CISCO_TELEMETRY_OPERATIONS if key not in operations]
+                     if is_huawei else [])
     outputs: dict[str, str] = {}
+    failed: list[str] = []
     with dev.SwitchSession(device_row, password, secret) as sess:
-        for key, cmd in SHOW_COMMANDS.items():
+        for key in operations:
             try:
-                outputs[key] = sess.send(cmd, read_timeout=120)
+                outputs[key] = sess.send_for(key, read_timeout=120)
             except dev.DeviceError:
+                # Do not turn a rejected/failed optional CLI command into a
+                # success claim; preserve an empty parser input and report it.
                 outputs[key] = ""
-    return ingest(device_row["id"], outputs, resolve_dns)
+                failed.append(key)
+    result = ingest(device_row["id"], outputs, resolve_dns)
+    result["not_collected_operations"] = not_collected
+    result["failed_operations"] = failed
+    warnings = []
+    if not_collected:
+        warnings.append(
+            "برای Huawei فقط وضعیت اینترفیس، جدول MAC، LLDP و نسخه جمع‌آوری شد؛ "
+            "سایر معیارها تا تأیید نسخه VRP و parser سازگار عمداً کنار گذاشته شدند.")
+    if failed:
+        warnings.append(
+            "برخی فرمان‌های خواندنی پذیرفته نشدند یا ناموفق بودند؛ دادهٔ مربوط به آن‌ها ثبت نشد.")
+    result["warnings"] = warnings
+    return result
 
 
 def ingest(device_id: int, outputs: dict[str, str],

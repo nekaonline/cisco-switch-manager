@@ -11,11 +11,11 @@ from app import device as dev_module
 
 
 def make_device(name: str, host: str = "", username: str = "n",
-                password_enc: str = "") -> int:
+                password_enc: str = "", device_type: str = "cisco_ios") -> int:
     db.execute(
-        "INSERT INTO devices(name, host, port, username, password_enc, created_at, "
-        "updated_at) VALUES(?,?,?,?,?,?,?)",
-        (name, host, 22, username, password_enc, db.now(), db.now()))
+        "INSERT INTO devices(name, host, port, username, password_enc, device_type, "
+        "created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+        (name, host, 22, username, password_enc, device_type, db.now(), db.now()))
     return db.query_one("SELECT id FROM devices WHERE name=?", (name,))["id"]
 
 
@@ -63,6 +63,27 @@ class TestRunTelemetryOnce(SchedulerTestCase):
         self.assertEqual(result["ok"], 1)
         self.assertEqual(result["failed"], 0)
 
+    def test_limited_collection_is_reported_separately_from_full_success(self):
+        make_device("Huawei partial", host="10.88.1.5", password_enc="enc",
+                    device_type="huawei_vrp")
+        limited = {"ports": 4, "not_collected_operations": ["cpu", "memory"],
+                   "failed_operations": []}
+        with (patch("app.scheduler.telemetry.collect", return_value=limited),
+              patch("app.scheduler.decrypt", return_value="secret")):
+            result = scheduler.run_telemetry_once()
+        self.assertEqual(result["ok"], 1)
+        self.assertEqual(result["limited"], 1)
+        self.assertTrue(any("محدود" in detail for detail in result["details"]))
+
+    def test_unknown_platform_is_skipped_without_cisco_telemetry(self):
+        make_device("Unknown telemetry", host="10.88.1.10", password_enc="enc",
+                    device_type="future_vendor")
+        with patch("app.scheduler.telemetry.collect") as collect:
+            result = scheduler.run_telemetry_once()
+        collect.assert_not_called()
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(result["failed"], 0)
+
     def test_device_error_counts_as_failed_but_does_not_stop_others(self):
         make_device("Bad", host="10.88.1.2", password_enc="enc")
         make_device("Good", host="10.88.1.3", password_enc="enc")
@@ -86,6 +107,55 @@ class TestRunTelemetryOnce(SchedulerTestCase):
             scheduler.run_telemetry_once()
         self.assertGreater(int(db.get_setting("telemetry_auto_last_run", 0)), 0)
         self.assertIn("موفق", db.get_setting("telemetry_auto_last_result", ""))
+
+
+class TestScheduledBackup(SchedulerTestCase):
+    def test_huawei_backup_does_not_run_cisco_audit_or_assign_a_score(self):
+        device_id = make_device("Huawei backup", host="10.88.1.9", password_enc="enc",
+                                device_type="huawei_vrp")
+        db.execute("UPDATE devices SET risk_score=73 WHERE id=?", (device_id,))
+        backup_result = {"snapshots": [{"id": 1}], "parsed": {"facts": {}}}
+        with (patch("app.scheduler.backup.take_backup", return_value=backup_result),
+              patch("app.scheduler.backup.enforce_retention"),
+              patch("app.scheduler.decrypt", return_value="secret"),
+              patch("app.scheduler.audit_engine.run_scan") as scan):
+            result = scheduler.run_once("test")
+        scan.assert_not_called()
+        self.assertEqual(result["ok"], 1)
+        self.assertEqual(result["limited"], 1)
+        row = db.query_one("SELECT risk_score FROM devices WHERE id=?", (device_id,))
+        self.assertEqual(row["risk_score"], -1)
+
+    def test_cisco_row_with_huawei_facts_never_receives_cisco_score(self):
+        device_id = make_device("Mismatched config", host="10.88.1.12", password_enc="enc",
+                                device_type="cisco_ios")
+        db.execute("UPDATE devices SET risk_score=73 WHERE id=?", (device_id,))
+        backup_result = {"snapshots": [{"id": 1}],
+                         "parsed": {"facts": {"vendor": "huawei"}}}
+        with (patch("app.scheduler.backup.take_backup", return_value=backup_result),
+              patch("app.scheduler.backup.enforce_retention"),
+              patch("app.scheduler.decrypt", return_value="secret"),
+              patch("app.scheduler.audit_engine.run_scan") as scan):
+            result = scheduler.run_once("test")
+        scan.assert_not_called()
+        self.assertEqual(result["ok"], 1)
+        self.assertEqual(result["limited"], 1)
+        row = db.query_one("SELECT risk_score FROM devices WHERE id=?", (device_id,))
+        self.assertEqual(row["risk_score"], -1)
+
+    def test_unknown_platform_is_skipped_without_backup_or_cisco_scan(self):
+        device_id = make_device("Unknown backup", host="10.88.1.11", password_enc="enc",
+                                device_type="future_vendor")
+        db.execute("UPDATE devices SET risk_score=27 WHERE id=?", (device_id,))
+        with (patch("app.scheduler.backup.take_backup") as take_backup,
+              patch("app.scheduler.audit_engine.run_scan") as scan):
+            result = scheduler.run_once("test")
+        take_backup.assert_not_called()
+        scan.assert_not_called()
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(result["failed"], 0)
+        row = db.query_one("SELECT risk_score FROM devices WHERE id=?", (device_id,))
+        self.assertEqual(row["risk_score"], 27)
 
 
 class TestRetentionCleanup(SchedulerTestCase):

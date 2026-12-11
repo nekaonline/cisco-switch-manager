@@ -13,6 +13,7 @@ import re
 import socket
 from typing import Any
 
+from . import platforms
 from .settings import READ_ONLY_MODE, SSH_CONN_TIMEOUT, SSH_TIMEOUT
 
 try:
@@ -42,8 +43,11 @@ FORBIDDEN_PATTERNS = [
     # سامانه هرگز خودش این دستورها را تولید نمی‌کند؛ مسدودسازی آن‌ها لایه دفاعی
     # اضافه در برابر بازگردانی یک پیکربندی دست‌ساز/مخرب (نه خروجی واقعی دستگاه) است
     r"^\s*crypto\s+key\s+zeroize\b", r"^\s*factory-reset\b", r"^\s*clear\s+config\b",
+    # Huawei VRP equivalents of irreversible startup-config and reboot operations.
+    r"^\s*reboot\b", r"^\s*reset\s+saved-configuration\b",
+    r"^\s*startup\s+(?:saved-configuration|system-software)\b",
 ]
-_FORBIDDEN_RE = [re.compile(p, re.I) for p in FORBIDDEN_PATTERNS]
+_FORBIDDEN_RE = [re.compile(p, re.IGNORECASE) for p in FORBIDDEN_PATTERNS]
 
 
 def check_commands(commands: list[str]) -> list[str]:
@@ -58,8 +62,11 @@ def check_commands(commands: list[str]) -> list[str]:
 
 
 def _conn_params(device: dict[str, Any], password: str, secret: str) -> dict[str, Any]:
+    platform = platforms.get_platform(device.get("device_type"))
     return {
-        "device_type": device.get("device_type") or "cisco_ios",
+        # Application IDs stay model-oriented (huawei_vrp); Netmiko IDs are
+        # selected centrally and are not exposed as a second UI setting.
+        "device_type": platform.netmiko_type,
         "host": device["host"],
         "port": int(device.get("port") or 22),
         "username": device.get("username") or "",
@@ -87,6 +94,42 @@ def _translate_error(exc: Exception) -> str:
     return f"خطای ارتباط با دستگاه: {exc}"
 
 
+_CISCO_COMMANDS = {
+    "running_config": "show running-config",
+    "saved_config": "show startup-config",
+    "version": "show version",
+    "status": "show interfaces status",
+    "mac_table": "show mac address-table",
+    "port_security": "show port-security",
+    "vlan_brief": "show vlan brief",
+    "neighbors": "show cdp neighbors detail",
+    "cdp": "show cdp neighbors detail",
+    "dhcp_snooping": "show ip dhcp snooping",
+    "dhcp_binding": "show ip dhcp snooping binding",
+    "interface_counters": "show interfaces counters errors",
+    "device_tracking": "show device-tracking database",
+    "arp": "show ip arp",
+    "interfaces": "show interfaces",
+    "cpu": "show processes cpu",
+    "memory": "show memory statistics",
+    "environment": "show env all",
+    "transceivers": "show interfaces transceiver",
+}
+
+_HUAWEI_COMMANDS = {
+    "running_config": "display current-configuration",
+    "saved_config": "display saved-configuration",
+    "version": "display version",
+    "status": "display interface brief",
+    "mac_table": "display mac-address",
+    "vlan_brief": "display vlan",
+    "neighbors": "display lldp neighbor verbose",
+    "cdp": "display lldp neighbor verbose",
+    # Other diagnostics have no version-checked command/parser pair yet. Their
+    # keys intentionally stay absent so send_for() fails closed without sending.
+}
+
+
 class SwitchSession:
     """مدیر زمینه برای یک نشست SSH."""
 
@@ -98,6 +141,11 @@ class SwitchSession:
         if not device.get("username"):
             raise DeviceError("نام کاربری دستگاه تعیین نشده است.")
         self.device = device
+        try:
+            self.platform = platforms.get_platform(device.get("device_type"))
+        except ValueError as exc:
+            raise DeviceError(str(exc)) from exc
+        self.is_huawei = self.platform.vendor == "huawei"
         self.params = _conn_params(device, password, secret)
         self.conn = None
 
@@ -125,34 +173,62 @@ class SwitchSession:
         except Exception as exc:
             raise DeviceError(_translate_error(exc)) from exc
 
+    def send_for(self, operation: str, read_timeout: int = 60) -> str:
+        """اجرای یک عملیات خواندنی با فرمان متناظر پلتفرم انتخاب‌شده.
+
+        کلیدهای فاقد دستور تأییدشده عمداً خطا می‌دهند؛ فراخواننده‌های اختیاری
+        می‌توانند آن را گرفته و آن metric را خالی بگذارند.
+        """
+        commands = (_HUAWEI_COMMANDS if getattr(self, "is_huawei", False)
+                    else _CISCO_COMMANDS)
+        command = commands.get(operation, "")
+        if not command:
+            raise DeviceError(f"عملیات «{operation}» برای این پلتفرم پشتیبانی/تأیید نشده است.")
+        output = self.send(command, read_timeout=read_timeout)
+        errors = extract_cli_errors(output)
+        if operation in ("running_config", "saved_config"):
+            # Configuration text can contain banner lines beginning with '%'
+            # or error-like text. Only inspect the command preamble, where a
+            # rejected read command is reported, to avoid false Cisco failures.
+            preamble = "\n".join((output or "").splitlines()[:5])
+            errors = extract_cli_errors(preamble)
+        if errors:
+            raise DeviceError(f"فرمان خواندنی «{command}» پذیرفته نشد: {errors[0]}")
+        return output
+
     def running_config(self) -> str:
-        self.send("terminal length 0")
-        return self.send("show running-config", read_timeout=180)
+        if not getattr(self, "is_huawei", False):
+            self.send("terminal length 0")
+        # Netmiko's Huawei session preparation uses `screen-length 0 temporary`.
+        return self.send_for("running_config", read_timeout=180)
+
+    def saved_config(self) -> str:
+        return self.send_for("saved_config", read_timeout=180)
 
     def facts(self) -> dict[str, str]:
         from .parser import parse_version
-        return parse_version(self.send("show version", read_timeout=60))
+        return parse_version(self.send_for("version", read_timeout=60))
 
     def interface_status(self) -> str:
-        return self.send("show interfaces status", read_timeout=90)
+        return self.send_for("status", read_timeout=90)
 
     def mac_table(self) -> str:
-        return self.send("show mac address-table", read_timeout=90)
+        return self.send_for("mac_table", read_timeout=90)
 
     def port_security_status(self) -> str:
-        return self.send("show port-security", read_timeout=60)
+        return self.send_for("port_security", read_timeout=60)
 
     def vlan_brief(self) -> str:
-        return self.send("show vlan brief", read_timeout=60)
+        return self.send_for("vlan_brief", read_timeout=60)
 
     def cdp_neighbors(self) -> str:
-        return self.send("show cdp neighbors detail", read_timeout=90)
+        return self.send_for("neighbors", read_timeout=90)
 
     def dhcp_snooping(self) -> str:
-        return self.send("show ip dhcp snooping", read_timeout=60)
+        return self.send_for("dhcp_snooping", read_timeout=60)
 
     def interface_counters(self) -> str:
-        return self.send("show interfaces counters errors", read_timeout=90)
+        return self.send_for("interface_counters", read_timeout=90)
 
     # ------------------------------------------------------------- نوشتن
     def apply(self, commands: list[str], save: bool = True,
@@ -160,6 +236,10 @@ class SwitchSession:
         """اعمال پیکربندی با شبکه ایمن اختیاری."""
         if READ_ONLY_MODE:
             raise DeviceError("سامانه در حالت «فقط خواندن» است؛ اعمال پیکربندی مجاز نیست.")
+        if getattr(self, "is_huawei", False):
+            raise DeviceError(
+                "ارسال پیکربندی Huawei VRP در این build غیرفعال است؛ "
+                "خروجی‌های VRP فقط برای پیش‌نمایش هستند.")
         clean = [c for c in commands if c.strip() and not c.strip().startswith("!")]
         blocked = check_commands(clean)
         if blocked:
@@ -215,7 +295,9 @@ def extract_cli_errors(output: str) -> list[str]:
     errors = []
     for line in (output or "").splitlines():
         if re.search(r"^%|Invalid input|Incomplete command|Ambiguous command|"
-                     r"Command rejected|not supported|Error:", line.strip(), re.I):
+                     r"Command rejected|not supported|Error:|Unrecognized command|"
+                     r"Wrong parameter|Too many parameters|Wrong parameter found",
+                     line.strip(), re.IGNORECASE):
             text = line.strip()
             if text and text not in errors:
                 errors.append(text)
@@ -245,9 +327,29 @@ def parse_port_security_table(text: str) -> list[dict[str, Any]]:
 
 
 def parse_vlan_brief(text: str) -> list[dict[str, Any]]:
+    """تحلیل VLANهای Cisco و جدول رایج `display vlan` در VRP."""
     rows: list[dict[str, Any]] = []
+    if re.search(r"(?im)^\s*VID\s+Type\b", text or "") or re.search(
+            r"(?im)^\s*The total number of vlans is:", text or ""):
+        by_id: dict[int, dict[str, Any]] = {}
+        for line in (text or "").splitlines():
+            m = re.match(r"^\s*(\d{1,4})\s+(\S+)\s+(.*)$", line)
+            if not m:
+                continue
+            vid, vlan_type, rest = int(m.group(1)), m.group(2), m.group(3)
+            if not 1 <= vid <= 4094 or vlan_type.lower() not in {
+                    "common", "mux", "sub", "super", "smart", "voice"}:
+                continue
+            ports = re.findall(
+                r"(?:GE|XGE|10GE|FE|Eth-Trunk|GigabitEthernet|XGigabitEthernet|"
+                r"TenGigabitEthernet|Ethernet)\S+", rest, re.IGNORECASE)
+            item = by_id.setdefault(vid, {
+                "id": vid, "name": f"VLAN{vid}", "status": "active", "ports": []})
+            item["ports"].extend(p.rstrip(",") for p in ports)
+        return list(by_id.values())
+
     current: dict[str, Any] | None = None
-    for line in text.splitlines():
+    for line in (text or "").splitlines():
         m = re.match(r"^(\d+)\s+(\S+)\s+(\S+)\s*(.*)$", line)
         if m:
             current = {"id": int(m.group(1)), "name": m.group(2),
@@ -260,6 +362,7 @@ def parse_vlan_brief(text: str) -> list[dict[str, Any]]:
 
 
 def parse_cdp_neighbors(text: str) -> list[dict[str, str]]:
+    """تحلیل CDP مفصل Cisco یا LLDP مفصل Huawei VRP."""
     neighbors = []
     for block in text.split("-------------------------"):
         did = re.search(r"Device ID:\s*(\S+)", block)
@@ -273,6 +376,29 @@ def parse_cdp_neighbors(text: str) -> list[dict[str, str]]:
                 "local_port": local.group(1).rstrip(",") if local else "",
                 "remote_port": remote.group(1) if remote else "",
                 "platform": plat.group(1).strip() if plat else "",
+            })
+
+    # Example VRP stanza:
+    # LLDP neighbor-information of port 1[GigabitEthernet0/0/1]:
+    #   System name : access-02
+    #   Port ID     : GE0/0/1
+    headers = list(re.finditer(
+        r"(?im)^\s*LLDP neighbor-information of port\s+\S+\[(.*?)\]\s*:",
+        text or ""))
+    for idx, header in enumerate(headers):
+        start = header.end()
+        end = headers[idx + 1].start() if idx + 1 < len(headers) else len(text)
+        block = text[start:end]
+        did = re.search(r"(?im)^\s*System name\s*:\s*(\S+)", block)
+        remote = re.search(r"(?im)^\s*Port ID\s*:\s*(\S+)", block)
+        lip = re.search(r"(?im)^\s*Management address\s*:\s*(\d{1,3}(?:\.\d{1,3}){3})", block)
+        plat = re.search(r"(?im)^\s*System description\s*:\s*(.+)$", block)
+        if did:
+            neighbors.append({
+                "device": did.group(1), "ip": lip.group(1) if lip else "",
+                "local_port": header.group(1).strip(),
+                "remote_port": remote.group(1).strip() if remote else "",
+                "platform": plat.group(1).strip()[:120] if plat else "",
             })
     return neighbors
 
@@ -292,7 +418,7 @@ def parse_interface_errors(text: str) -> list[dict[str, Any]]:
 
 
 _IFACE_HEADER_RE = re.compile(
-    r"^(\S+) is (?:up|down|administratively down|deleted)", re.M)
+    r"^(\S+) is (?:up|down|administratively down|deleted)", re.MULTILINE)
 _IN_RATE_RE = re.compile(r"\d+ minute input rate (\d+) bits/sec, (\d+) packets/sec")
 _OUT_RATE_RE = re.compile(r"\d+ minute output rate (\d+) bits/sec, (\d+) packets/sec")
 _IN_BYTES_RE = re.compile(r"packets input, (\d+) bytes")
@@ -312,7 +438,7 @@ def parse_cpu_utilization(text: str) -> dict[str, int] | None:
     return {"five_sec": int(m.group(1)), "one_min": int(m.group(2)), "five_min": int(m.group(3))}
 
 
-_MEM_RE = re.compile(r"^\s*Processor\s+\S+\s+(\d+)\s+(\d+)\s+(\d+)", re.M)
+_MEM_RE = re.compile(r"^\s*Processor\s+\S+\s+(\d+)\s+(\d+)\s+(\d+)", re.MULTILINE)
 
 
 def parse_memory_statistics(text: str) -> dict[str, int] | None:
@@ -331,8 +457,8 @@ def parse_memory_statistics(text: str) -> dict[str, int] | None:
 # رایج‌ترین قالب‌های «show environment»/«show env all»/«show env temperature»
 # را پوشش می‌دهند. اگر چند حسگر دما وجود داشته باشد، داغ‌ترین مقدار برگردانده
 # می‌شود (محافظه‌کارانه‌ترین حالت برای هشداردهی).
-_TEMP_VALUE_RE = re.compile(r"Temperature Value:\s*(\d+)\s*Degree", re.I)
-_TEMP_TABLE_RE = re.compile(r"Temp:?\s*\S*\s+\S+\s+\S+\s+(\d+)C\b", re.I)
+_TEMP_VALUE_RE = re.compile(r"Temperature Value:\s*(\d+)\s*Degree", re.IGNORECASE)
+_TEMP_TABLE_RE = re.compile(r"Temp:?\s*\S*\s+\S+\s+\S+\s+(\d+)C\b", re.IGNORECASE)
 
 
 def parse_environment_temperature(text: str) -> int | None:
@@ -345,7 +471,7 @@ def parse_environment_temperature(text: str) -> int | None:
 
 _TRANSCEIVER_RE = re.compile(
     r"^(\S+)\s+([\d.]+|N/A)\s+([\d.]+|N/A)\s+([\d.]+|N/A)\s+"
-    r"(-?[\d.]+|N/A)\s+(-?[\d.]+|N/A)\s*$", re.M)
+    r"(-?[\d.]+|N/A)\s+(-?[\d.]+|N/A)\s*$", re.MULTILINE)
 
 
 def parse_transceivers(text: str) -> list[dict[str, Any]]:

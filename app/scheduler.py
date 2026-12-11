@@ -12,11 +12,9 @@ import logging
 import threading
 from typing import Any
 
-from . import alerts
+from . import alerts, backup, db, platforms, telemetry
 from . import audit as audit_engine
-from . import backup, db
 from . import device as dev
-from . import telemetry
 from .cryptobox import decrypt
 
 ALERT_CHECK_INTERVAL = 120  # هر دو دقیقه، مستقل از بازه پشتیبان‌گیری
@@ -56,7 +54,7 @@ def _next_run() -> int:
 def run_once(trigger: str = "schedule") -> dict[str, Any]:
     """یک دور پشتیبان‌گیری از همه دستگاه‌های واجد شرایط."""
     _state["running"] = True
-    ok, failed, skipped = 0, 0, 0
+    ok, failed, skipped, limited = 0, 0, 0, 0
     details: list[str] = []
     try:
         devices = db.rows_to_list(db.query("SELECT * FROM devices ORDER BY id"))
@@ -66,17 +64,33 @@ def run_once(trigger: str = "schedule") -> dict[str, Any]:
                     or not device.get("password_enc"):
                 skipped += 1
                 continue
+            vendor = platforms.vendor_for_device_type(device.get("device_type"))
+            if vendor == "unknown":
+                skipped += 1
+                details.append(f"{device['name']}: نوع پلتفرم ناشناخته است؛ عملیات اجرا نشد")
+                continue
             try:
                 result = backup.take_backup(
                     device, decrypt(device["password_enc"]),
                     decrypt(device["secret_enc"]), f"سامانه ({trigger})",
                     "پشتیبان خودکار", include_startup=True, source="schedule")
                 backup.enforce_retention(device["id"], retention)
-                scan = audit_engine.run_scan(result["parsed"]["facts"])
-                db.execute(
-                    "UPDATE devices SET last_sync=?, last_status='online', "
-                    "risk_score=? WHERE id=?",
-                    (db.now(), scan["score"], device["id"]))
+                facts_vendor = result["parsed"]["facts"].get("vendor", "unknown")
+                if vendor != "cisco" or facts_vendor != "cisco":
+                    # CIS IOS rules are not valid for Huawei, mixed, or
+                    # unrecognized source configurations.
+                    db.execute(
+                        "UPDATE devices SET last_sync=?, last_status='online', "
+                        "risk_score=-1 WHERE id=?", (db.now(), device["id"]))
+                    limited += 1
+                    details.append(
+                        f"{device['name']}: پشتیبان موفق؛ فروشنده تأیید نشد و امتیاز CIS ساخته نشد")
+                else:
+                    scan = audit_engine.run_scan(result["parsed"]["facts"])
+                    db.execute(
+                        "UPDATE devices SET last_sync=?, last_status='online', "
+                        "risk_score=? WHERE id=?",
+                        (db.now(), scan["score"], device["id"]))
                 ok += 1
             except dev.DeviceError as exc:
                 failed += 1
@@ -93,13 +107,13 @@ def run_once(trigger: str = "schedule") -> dict[str, Any]:
                 failed += 1
                 details.append(f"{device['name']}: خطای غیرمنتظره — {exc}")
 
-        summary = f"{ok} موفق، {failed} ناموفق، {skipped} رد شده"
+        summary = f"{ok} موفق، {limited} بدون امتیاز CIS، {failed} ناموفق، {skipped} رد شده"
         db.set_setting("auto_backup_last_run", db.now())
         db.set_setting("auto_backup_last_result", summary)
         db.log_action("سامانه", "-", "پشتیبان‌گیری خودکار", "",
                       summary + ((" | " + " ؛ ".join(details[:5])) if details else ""),
-                      "warning" if failed else "info")
-        return {"ok": ok, "failed": failed, "skipped": skipped,
+                      "warning" if failed or limited else "info")
+        return {"ok": ok, "limited": limited, "failed": failed, "skipped": skipped,
                 "summary": summary, "details": details}
     finally:
         _state["running"] = False
@@ -120,7 +134,7 @@ def telemetry_status() -> dict[str, Any]:
 
 def run_telemetry_once() -> dict[str, Any]:
     """یک دور پایش تله‌متری (ترافیک، توپولوژی، لینک) از همه دستگاه‌های واجد شرایط."""
-    ok, failed, skipped = 0, 0, 0
+    ok, failed, skipped, limited = 0, 0, 0, 0
     details: list[str] = []
     devices = db.rows_to_list(db.query("SELECT * FROM devices ORDER BY id"))
     for device in devices:
@@ -128,10 +142,17 @@ def run_telemetry_once() -> dict[str, Any]:
                 or not device.get("password_enc"):
             skipped += 1
             continue
+        if platforms.vendor_for_device_type(device.get("device_type")) == "unknown":
+            skipped += 1
+            details.append(f"{device['name']}: نوع پلتفرم ناشناخته است؛ پایش اجرا نشد")
+            continue
         try:
-            telemetry.collect(device, decrypt(device["password_enc"]),
-                              decrypt(device["secret_enc"]),
-                              db.get_setting("telemetry_resolve_dns", False))
+            result = telemetry.collect(
+                device, decrypt(device["password_enc"]), decrypt(device["secret_enc"]),
+                db.get_setting("telemetry_resolve_dns", False))
+            if result.get("not_collected_operations") or result.get("failed_operations"):
+                limited += 1
+                details.append(f"{device['name']}: تله‌متری محدود؛ برخی معیارها جمع‌آوری نشدند")
             ok += 1
         except dev.DeviceError as exc:
             failed += 1
@@ -139,10 +160,10 @@ def run_telemetry_once() -> dict[str, Any]:
         except Exception as exc:  # pragma: no cover - خطای غیرمنتظره
             failed += 1
             details.append(f"{device['name']}: خطای غیرمنتظره — {exc}")
-    summary = f"{ok} موفق، {failed} ناموفق، {skipped} رد شده"
+    summary = f"{ok} موفق، {limited} محدود، {failed} ناموفق، {skipped} رد شده"
     db.set_setting("telemetry_auto_last_run", db.now())
     db.set_setting("telemetry_auto_last_result", summary)
-    return {"ok": ok, "failed": failed, "skipped": skipped,
+    return {"ok": ok, "limited": limited, "failed": failed, "skipped": skipped,
             "summary": summary, "details": details}
 
 

@@ -203,17 +203,23 @@ def interface_name(value: object, field: str = "نام اینترفیس") -> str
 
 
 _ABBREV = [
-    (re.compile(r"^Te(?=\d)", re.I), "TenGigabitEthernet"),
-    (re.compile(r"^Twe(?=\d)", re.I), "TwentyFiveGigE"),
-    (re.compile(r"^Fo(?=\d)", re.I), "FortyGigabitEthernet"),
-    (re.compile(r"^Hu(?=\d)", re.I), "HundredGigE"),
-    (re.compile(r"^Gi(?=\d)", re.I), "GigabitEthernet"),
-    (re.compile(r"^Fa(?=\d)", re.I), "FastEthernet"),
-    (re.compile(r"^Po(?=\d)", re.I), "Port-channel"),
-    (re.compile(r"^Vl(?=\d)", re.I), "Vlan"),
-    (re.compile(r"^Lo(?=\d)", re.I), "Loopback"),
-    (re.compile(r"^Ap(?=\d)", re.I), "AppGigabitEthernet"),
-    (re.compile(r"^Eth?(?=\d)", re.I), "Ethernet"),
+    (re.compile(r"^10GE(?=\d)", re.IGNORECASE), "TenGigabitEthernet"),
+    (re.compile(r"^XGE(?=\d)", re.IGNORECASE), "TenGigabitEthernet"),
+    (re.compile(r"^GE(?=\d)", re.IGNORECASE), "GigabitEthernet"),
+    (re.compile(r"^FE(?=\d)", re.IGNORECASE), "FastEthernet"),
+    (re.compile(r"^Vlanif(?=\d)", re.IGNORECASE), "Vlan"),
+    (re.compile(r"^Eth-Trunk(?=\d)", re.IGNORECASE), "Port-channel"),
+    (re.compile(r"^Te(?=\d)", re.IGNORECASE), "TenGigabitEthernet"),
+    (re.compile(r"^Twe(?=\d)", re.IGNORECASE), "TwentyFiveGigE"),
+    (re.compile(r"^Fo(?=\d)", re.IGNORECASE), "FortyGigabitEthernet"),
+    (re.compile(r"^Hu(?=\d)", re.IGNORECASE), "HundredGigE"),
+    (re.compile(r"^Gi(?=\d)", re.IGNORECASE), "GigabitEthernet"),
+    (re.compile(r"^Fa(?=\d)", re.IGNORECASE), "FastEthernet"),
+    (re.compile(r"^Po(?=\d)", re.IGNORECASE), "Port-channel"),
+    (re.compile(r"^Vl(?=\d)", re.IGNORECASE), "Vlan"),
+    (re.compile(r"^Lo(?=\d)", re.IGNORECASE), "Loopback"),
+    (re.compile(r"^Ap(?=\d)", re.IGNORECASE), "AppGigabitEthernet"),
+    (re.compile(r"^Eth?(?=\d)", re.IGNORECASE), "Ethernet"),
 ]
 
 

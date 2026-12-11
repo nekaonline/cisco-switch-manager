@@ -140,6 +140,60 @@ for (const [width, label] of WIDTHS) {
       if (await page.$('#modalBg.show')) throw new Error('مودال بسته نشد');
     });
 
+    await step('فرم ویرایش کاربر مقادیر فعلی را حفظ می‌کند', async () => {
+      await page.click('[data-nav="users"]'); await page.waitForTimeout(700);
+      const user = await page.evaluate(async () => {
+        const r = await fetch('/api/users');
+        if (!r.ok) return null;
+        const data = await r.json();
+        return (data.items || [])[0] || null;
+      });
+      if (!user) throw new Error('کاربری برای آزمودن فرم ویرایش پیدا نشد');
+      const edit = page.locator(`[data-act="user-edit"][data-id="${user.id}"]`);
+      if (!await edit.count()) return;
+      await edit.click();
+      await page.waitForSelector('#modalBg.show', { timeout: 5000 });
+      const values = {
+        fullName: await page.inputValue('#uuFull'),
+        role: await page.inputValue('#uuRole'),
+        active: await page.isChecked('#uuActive'),
+      };
+      await page.click('#modalClose');
+      if (values.fullName !== (user.full_name || '')) throw new Error('نام کامل خالی یا نادرست است');
+      if (values.role !== user.role) throw new Error(`نقش ${values.role} به‌جای ${user.role} انتخاب شده`);
+      if (values.active !== Boolean(user.is_active)) throw new Error('وضعیت فعال حساب نادرست است');
+    });
+
+    await step('فرم تغییر گذرواژه ناسازگاری را پیش از ارسال رد می‌کند', async () => {
+      await page.click('[data-nav="settings"]'); await page.waitForTimeout(700);
+      const card = page.locator('#accountCard');
+      const fields = card.locator('input[type="password"]');
+      if (await fields.count() !== 3) throw new Error('سه فیلد گذرواژه در فرم پیدا نشد');
+      let sent = false;
+      const onRequest = (request) => {
+        if (request.url().includes('/api/change-password')) sent = true;
+      };
+      page.on('request', onRequest);
+      try {
+        await card.locator('[data-act="change-password"]').click();
+        await page.waitForTimeout(200);
+        const emptyMessage = await page.locator('#toasts .toast').last().innerText();
+        if (sent) throw new Error('برای فیلدهای خالی درخواست ارسال شد');
+        if (!emptyMessage.includes('هر سه')) throw new Error('فیلدهای خالی رد نشدند');
+
+        await fields.nth(0).fill('current-not-submitted');
+        await fields.nth(1).fill('New!Pass2026');
+        await fields.nth(2).fill('Different!Pass2026');
+        await card.locator('[data-act="change-password"]').click();
+        await page.waitForTimeout(200);
+        const mismatchMessage = await page.locator('#toasts .toast').last().innerText();
+        if (sent) throw new Error('برای گذرواژه‌های ناهماهنگ درخواست ارسال شد');
+        if (!mismatchMessage.includes('یکسان')) throw new Error('پیام ناهماهنگی نمایش داده نشد');
+      } finally {
+        page.off('request', onRequest);
+      }
+    });
+
     await step('تغییر پوسته روشن/تیره', async () => {
       const before = await page.evaluate(() => document.documentElement.dataset.theme);
       await page.click('#themeBtn'); await page.waitForTimeout(400);

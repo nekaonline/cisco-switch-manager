@@ -9,6 +9,7 @@ const State = {
   app: {},
   meta: null,
   devices: [],
+  users: [],
   deviceId: null,
   intent: null,
   scan: null,

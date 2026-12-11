@@ -3,6 +3,13 @@
    =================================================================== */
 'use strict';
 
+const CISCO_DEVICE_TYPES = new Set(['cisco_ios', 'cisco_xe', 'cisco_nxos', 'cisco_s300']);
+function platformVendorForDeviceType(deviceType) {
+  if (!deviceType) return 'cisco'; // رکوردهای قدیمیِ بدون نوع: Cisco IOS
+  if (deviceType === 'huawei_vrp') return 'huawei';
+  return CISCO_DEVICE_TYPES.has(deviceType) ? 'cisco' : 'unknown';
+}
+
 const Views = {};
 
 /* ============================ داشبورد ============================ */
@@ -49,7 +56,10 @@ Views.dashboard = async () => {
     guest: '#64748b', iot: '#f59e0b', quarantine: '#ef4444',
   };
   const devRows = (d.devices || []).map((x) => {
-    const score = x.risk_score;
+    const vendor = platformVendorForDeviceType(x.device_type);
+    const score = vendor === 'cisco' ? x.risk_score : -1;
+    const scoreLabel = vendor === 'huawei' ? 'بدون baseline معتبر Huawei'
+      : vendor === 'unknown' ? 'پلتفرم ناشناخته' : 'اسکن نشده';
     const color = score < 0 ? '#64748b' : score >= 90 ? '#22c55e' : score >= 75 ? '#84cc16'
       : score >= 60 ? '#f59e0b' : score >= 40 ? '#f97316' : '#ef4444';
     const vlans = x.vlans || [];
@@ -71,7 +81,7 @@ Views.dashboard = async () => {
       : '<span class="txt-3">—</span>'}</td>
       <td><span class="badge ${x.last_status === 'online' ? 'ok' : 'info'}">
         ${x.last_status === 'online' ? 'در دسترس' : 'نامشخص'}</span></td>
-      <td>${score < 0 ? '<span class="txt-3">اسکن نشده</span>'
+      <td>${score < 0 ? `<span class="txt-3">${scoreLabel}</span>`
         : `<b style="color:${color}">${fa(score)}</b>`}</td>
       <td class="fs-s txt-3">${timeAgo(x.last_sync)}</td>
       <td><button class="btn sm" data-act="device-open" data-id="${x.id}">باز کردن</button></td>
@@ -196,7 +206,9 @@ function deviceForm(d = {}) {
       F.text('', 'نام کاربری دستگاه', { value: d.username || '', ph: 'netadmin' }),
       F.select('', 'نوع دستگاه', [
         { v: 'cisco_ios', t: 'Cisco IOS' }, { v: 'cisco_xe', t: 'Cisco IOS-XE' },
-        { v: 'cisco_nxos', t: 'Cisco NX-OS' }], { value: d.device_type || 'cisco_ios' }))}
+        { v: 'cisco_nxos', t: 'Cisco NX-OS' }, { v: 'cisco_s300', t: 'Cisco Small Business' },
+        { v: 'huawei_vrp', t: 'Huawei VRP · S5735/S5736' }],
+        { value: d.device_type || 'cisco_ios' }))}
     ${F.grid(2,
         F.pass('', 'گذرواژه SSH', { ph: d.has_password ? 'بدون تغییر' : '' }),
         F.pass('', 'رمز enable (در صورت نیاز)', { ph: d.has_secret ? 'بدون تغییر' : '' }))}
@@ -206,7 +218,10 @@ function deviceForm(d = {}) {
     ${F.area('', 'یادداشت', { value: d.notes || '', rows: 2 })}
     <div class="alert info"><span class="ic">🔒</span><div>
       گذرواژه‌ها با الگوریتم Fernet (AES-128-CBC + HMAC) رمزنگاری و در پایگاه داده محلی
-      ذخیره می‌شوند. برای کار برون‌خط می‌توانید آدرس و گذرواژه را خالی بگذارید.</div></div>`;
+      ذخیره می‌شوند. برای کار برون‌خط می‌توانید آدرس و گذرواژه را خالی بگذارید.</div></div>
+    <div class="alert warn"><span class="ic">🧪</span><div>
+      Huawei VRP برای سری S5735/S5736 در این نسخه برای اتصال/خواندن و پیش‌نمایش subset پشتیبانی می‌شود؛
+      اعمال پیکربندی و بازگردانی خام تا تأیید روی نسخه دقیق VRP و سخت‌افزار واقعی مسدود است.</div></div>`;
 }
 
 function readDeviceForm() {
@@ -221,6 +236,15 @@ function readDeviceForm() {
 /* ============================ اسکن امنیتی ============================ */
 Views.scan = async () => {
   if (!State.deviceId) return noDevice();
+  const selected = State.devices.find((item) => item.id === State.deviceId) || {};
+  if (selected.device_type === 'huawei_vrp') {
+    State.scan = null;
+    return `<div class="card"><div class="card-h"><h2>اسکن امنیتی Huawei در دسترس نیست</h2></div>
+      <div class="alert warn"><span class="ic">🧪</span><div>
+        قواعد فعلی بر پایه CIS Cisco IOS هستند و برای VRP معتبر نیستند؛ بنابراین هیچ امتیاز،
+        یافته یا اسکریپت اصلاح Cisco برای این دستگاه گزارش نمی‌شود. تا تدوین و اعتبارسنجی
+        baseline مستقل Huawei، این بخش عمداً غیرفعال است.</div></div></div>`;
+  }
   const list = await apiTry(`/api/devices/${State.deviceId}/scans`, {}, null);
   const history = (list && list.items) || [];
   let scan = State.scan;
@@ -352,6 +376,7 @@ Views.preview = async () => {
 Views.live = async () => {
   if (!State.deviceId) return noDevice();
   const dev = State.devices.find((d) => d.id === State.deviceId);
+  const isHuawei = dev && dev.device_type === 'huawei_vrp';
   if (!dev || !dev.host) {
     return `<div class="card"><div class="empty">
       این دستگاه آدرس شبکه ندارد (حالت برون‌خط). برای مشاهده وضعیت زنده،
@@ -434,7 +459,12 @@ Views.live = async () => {
     <td>${fa(e.xmit_err)}</td><td>${fa(e.rcv_err)}</td></tr>`).join('');
 
   const up = (data.ports || []).filter((p) => p.status === 'connected').length;
-  return `<div class="grid g4 mb">
+  const psecEmpty = isHuawei ? 'تا تأیید فرمان و parser نسخه VRP جمع‌آوری نمی‌شود' : 'Port-Security فعال نیست';
+  const errorsEmpty = isHuawei ? 'شمارنده‌های خطای IOS برای Huawei جمع‌آوری نمی‌شوند' : '✅ خطایی ثبت نشده است';
+  return `${isHuawei ? `<div class="alert warn"><span class="ic">🧪</span><div>
+      پایش زنده محدود به وضعیت interface، VLAN، MAC و LLDP است. Port-Security و شمارنده‌های خطا
+      عمداً درخواست نمی‌شوند و نبود داده به معنی «بدون تخلف/خطا» نیست.</div></div>` : ''}
+    <div class="grid g4 mb">
       <div class="kpi"><div class="ic" style="background:rgba(34,197,94,.16);color:#4ade80">⬆</div>
         <div><div class="v">${fa(up)}</div><div class="l">پورت متصل</div></div></div>
       <div class="kpi"><div class="ic" style="background:rgba(100,116,139,.2);color:#94a3b8">⬇</div>
@@ -456,7 +486,7 @@ Views.live = async () => {
         <div class="tbl-wrap" style="max-height:340px"><table class="tbl"><thead><tr>
           <th>شناسه</th><th>نام</th><th>وضعیت</th><th>پورت‌ها</th></tr></thead>
           <tbody>${vlans || '<tr><td colspan="4" class="empty">—</td></tr>'}</tbody></table></div></div>
-      <div class="card"><div class="card-h"><h2>همسایه‌های CDP</h2></div>
+      <div class="card"><div class="card-h"><h2>${isHuawei ? 'همسایه‌های LLDP' : 'همسایه‌های CDP'}</h2></div>
         <div class="tbl-wrap" style="max-height:340px"><table class="tbl"><thead><tr>
           <th>دستگاه</th><th>آدرس</th><th>پورت محلی</th><th>پورت مقابل</th><th>پلتفرم</th></tr></thead>
           <tbody>${neighbors || '<tr><td colspan="5" class="empty">همسایه‌ای یافت نشد</td></tr>'}</tbody>
@@ -466,13 +496,13 @@ Views.live = async () => {
       <div class="card"><div class="card-h"><h2>وضعیت Port-Security</h2></div>
         <div class="tbl-wrap" style="max-height:320px"><table class="tbl"><thead><tr>
           <th>پورت</th><th>حداکثر</th><th>فعلی</th><th>تخلف</th><th>اقدام</th></tr></thead>
-          <tbody>${psec || '<tr><td colspan="5" class="empty">Port-Security فعال نیست</td></tr>'}</tbody>
+          <tbody>${psec || `<tr><td colspan="5" class="empty">${esc(psecEmpty)}</td></tr>`}</tbody>
         </table></div></div>
       <div class="card"><div class="card-h"><h2>خطاهای اینترفیس</h2>
         <div class="d">شمارنده‌های غیرصفر می‌توانند نشانه کابل یا SFP معیوب باشند.</div></div>
         <div class="tbl-wrap" style="max-height:320px"><table class="tbl"><thead><tr>
           <th>پورت</th><th>Align</th><th>FCS</th><th>Xmit</th><th>Rcv</th></tr></thead>
-          <tbody>${errs || '<tr><td colspan="5" class="empty">✅ خطایی ثبت نشده است</td></tr>'}</tbody>
+          <tbody>${errs || `<tr><td colspan="5" class="empty">${esc(errorsEmpty)}</td></tr>`}</tbody>
         </table></div></div>
     </div>`;
 };
@@ -746,6 +776,10 @@ Views.links = async () => {
       <b>نام رایانه کاربر</b> روی سوئیچ در دسترس نیست. سامانه آن را از CDP/LLDP
       (برای تلفن، اکسس‌پوینت و سوئیچ) یا DNS معکوس به‌دست می‌آورد؛ برای رایانه‌های
       معمولی معمولاً فقط <b>MAC، IP، VLAN و سازنده</b> قابل شناسایی است.</div></div>
+    ${dev.device_type === 'huawei_vrp' ? `<div class="alert warn"><span class="ic">🧪</span><div>
+      پایش زنده Huawei محدود است: فقط وضعیت اینترفیس، جدول MAC، همسایه‌های LLDP و نسخه خوانده می‌شوند.
+      معیارهای DHCP، امنیت پورت، ARP، ترافیک، SFP، CPU و حافظه تا تأیید نسخه دقیق VRP و parser سازگار
+      عمداً جمع‌آوری نمی‌شوند.</div></div>` : ''}
     <div class="row mb">
       <div class="pill-tabs">${tabs}</div>
       <span class="sp" style="margin-right:auto"></span>
@@ -1155,6 +1189,7 @@ Views.snapshots = async () => {
   State.restores = data.restores || [];
   const sched = await apiTry('/api/backup/schedule', {}, null) || {};
   const dev = State.devices.find((d) => d.id === State.deviceId) || {};
+  const deviceVendor = platformVendorForDeviceType(dev.device_type);
   const list = State.snapshots.filter((s) => !BackupUI.filterKind || s.kind === BackupUI.filterKind);
 
   const kindBadge = (k) => k === 'startup'
@@ -1175,9 +1210,18 @@ Views.snapshots = async () => {
     <td>${esc(s.created_by || '—')}</td>
     <td class="row" style="gap:5px">
       <button class="btn sm ghost" data-act="snap-view" data-id="${s.id}">مشاهده</button>
-      <button class="btn sm ok" data-act="snap-restore" data-id="${s.id}"
-        title="بازگردانی این نسخه روی دستگاه">↩ بازگردانی</button>
-      <button class="btn sm" data-act="snap-load" data-id="${s.id}">ویزارد</button>
+      ${['cisco', 'huawei'].includes(s.source_vendor)
+        ? `<button class="btn sm" data-act="snap-convert" data-id="${s.id}"
+          title="ساخت پیش‌نمایش تبدیل به فروشنده دیگر">⇄ تبدیل</button>` : ''}
+      ${s.source_vendor === deviceVendor && deviceVendor !== 'huawei'
+        ? `<button class="btn sm ok" data-act="snap-restore" data-id="${s.id}"
+          title="بازگردانی این نسخه روی دستگاه">↩ بازگردانی</button>`
+        : `<button class="btn sm" disabled title="بازگردانی خام برای این نسخه/پلتفرم مجاز نیست">
+          ↩ بازگردانی مسدود</button>`}
+      ${s.source_vendor === deviceVendor
+        ? `<button class="btn sm" data-act="snap-load" data-id="${s.id}">ویزارد</button>`
+        : `<button class="btn sm" disabled title="بارگذاری snapshot فروشنده دیگر در ویزارد مجاز نیست">
+          ویزارد مسدود</button>`}
       <button class="btn sm ghost" data-act="snap-dl" data-id="${s.id}">⬇</button>
       <button class="btn sm ghost" data-act="snap-pin" data-id="${s.id}"
         data-pinned="${s.pinned ? 1 : 0}">${s.pinned ? 'برداشتن سنجاق' : '📌 سنجاق'}</button>
@@ -1366,8 +1410,9 @@ Views.audit = async () => {
 Views.users = async () => {
   if (State.user.role !== 'admin') return '<div class="empty">این بخش فقط برای مدیران در دسترس است.</div>';
   const data = await apiTry('/api/users', {}, null);
+  State.users = (data && data.items) || [];
   const roleFa = { admin: 'مدیر', operator: 'اپراتور', viewer: 'بیننده' };
-  const rows = ((data && data.items) || []).map((u) => `<tr>
+  const rows = State.users.map((u) => `<tr>
     <td><b>${esc(u.username)}</b></td><td>${esc(u.full_name || '—')}</td>
     <td><span class="badge ${u.role === 'admin' ? 'accent' : 'info'}">${roleFa[u.role] || u.role}</span></td>
     <td><span class="badge ${u.is_active ? 'ok' : 'danger'}">${u.is_active ? 'فعال' : 'غیرفعال'}</span></td>
@@ -1447,7 +1492,7 @@ Views.settings = async () => {
       </span>
     </div>` : ''}
   </div>
-  <div class="card"><div class="card-h"><h2>حساب کاربری من</h2>
+  <div class="card" id="accountCard"><div class="card-h"><h2>حساب کاربری من</h2>
     <div class="d">${esc(State.user.full_name || State.user.username)} — نقش:
       ${esc({ admin: 'مدیر', operator: 'اپراتور', viewer: 'بیننده' }[State.user.role])}</div></div>
     <div class="grid g3">

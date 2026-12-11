@@ -16,9 +16,8 @@ import re
 import zipfile
 from typing import Any
 
-from . import db
+from . import db, parser, platforms
 from . import device as dev
-from . import parser
 from . import validators as V
 
 BUNDLE_VERSION = 1
@@ -108,12 +107,18 @@ def take_backup(device_row: dict[str, Any], password: str, secret: str,
         startup = ""
         if include_startup:
             try:
-                startup = sess.send("show startup-config", read_timeout=180)
+                startup = sess.saved_config()
             except dev.DeviceError:
                 startup = ""
 
     if not running or len(running.strip()) < 20:
         raise dev.DeviceError("پیکربندی دریافتی خالی یا ناقص است؛ پشتیبان ذخیره نشد.")
+    target_vendor = platforms.vendor_for_device_type(device_row.get("device_type"))
+    config_vendor = platforms.detect_vendor(running)
+    if config_vendor == "mixed" or (
+            config_vendor in ("cisco", "huawei") and config_vendor != target_vendor):
+        raise dev.DeviceError(
+            "فروشندهٔ پیکربندی دریافتی با نوع دستگاه هم‌خوان نیست؛ پشتیبان ذخیره نشد.")
 
     snap_id, parsed = store(device_id, running, source, username,
                             label or "پشتیبان کامل", "running")
@@ -135,9 +140,9 @@ def take_backup(device_row: dict[str, Any], password: str, secret: str,
 # ---------------------------------------------------------------- بازگردانی
 # خطوطی که هرگز نباید در بازگردانی ارسال شوند
 _SKIP_LINE = re.compile(
-    r"^\s*(?:!|end$|Building configuration|Current configuration|"
+    r"^\s*(?:!|#|end$|return$|Building configuration|Current configuration|"
     r"version\s|boot-start-marker|boot-end-marker|Using\s+\d+\s+out)",
-    re.I,
+    re.IGNORECASE,
 )
 # دستورهایی که در پیکربندی ذخیره‌شده به‌صورت هش شده‌اند و دوباره‌فرستادنشان بی‌ضرر است
 _ENCRYPTED_HINT = re.compile(r"\s(?:5|7|8|9)\s+\$?[\w$./]{10,}")
@@ -223,6 +228,30 @@ def restore(device_row: dict[str, Any], password: str, secret: str,
     if not integrity["ok"]:
         raise dev.DeviceError(integrity["message"])
 
+    source_vendor = platforms.detect_vendor(snapshot.get("raw_config") or "")
+    if source_vendor == "unknown":
+        try:
+            parsed = snapshot.get("parsed") or {}
+            if isinstance(parsed, str):
+                parsed = json.loads(parsed)
+            facts = parsed.get("facts") if isinstance(parsed, dict) else {}
+            stored_vendor = (facts or {}).get("vendor") if isinstance(facts, dict) else ""
+            if stored_vendor in ("cisco", "huawei"):
+                source_vendor = stored_vendor
+        except (json.JSONDecodeError, TypeError):
+            pass
+    target_vendor = platforms.vendor_for_device_type(device_row.get("device_type"))
+    if source_vendor not in ("cisco", "huawei"):
+        raise dev.DeviceError(
+            "فروشندهٔ نسخه نامشخص یا مختلط است؛ بازگردانی خام متوقف شد.")
+    if source_vendor != target_vendor:
+        raise dev.DeviceError(
+            "بازگردانی خام بین Cisco و Huawei مسدود است؛ ابتدا خروجی تبدیل‌شده را "
+            "به‌صورت دستی بازبینی کنید.")
+    if target_vendor == "huawei":
+        raise dev.DeviceError(
+            "بازگردانی خام VRP تا تأیید نسخه و مسیر rollback روی سخت‌افزار هدف غیرفعال است.")
+
     preview = restore_preview(snapshot["raw_config"])
     commands = [c for c in preview["commands"] if c not in preview["blocked"]]
     if not commands:
@@ -230,6 +259,11 @@ def restore(device_row: dict[str, Any], password: str, secret: str,
 
     with dev.SwitchSession(device_row, password, secret) as sess:
         before = sess.running_config()
+        current_vendor = platforms.detect_vendor(before)
+        if current_vendor != target_vendor:
+            raise dev.DeviceError(
+                "فروشندهٔ پیکربندی فعلی با دستگاه ثبت‌شده هم‌خوان/قابل تشخیص نیست؛ "
+                "بازگردانی پیش از ارسال هر دستور متوقف شد.")
         rollback_id, _ = store(device_id, before, "pre-restore", username,
                                f"قبل از بازگردانی نسخه #{snapshot['id']}",
                                "running", pinned=True)
@@ -265,7 +299,9 @@ def restore(device_row: dict[str, Any], password: str, secret: str,
 
 def _restore_replace(sess: dev.SwitchSession, raw_config: str,
                      safety_reload: int, save: bool) -> dict[str, Any]:
-    """جایگزینی کامل با `configure replace` از طریق انتقال فایل با SCP."""
+    """جایگزینی کامل Cisco با `configure replace` از طریق انتقال فایل با SCP."""
+    if getattr(sess, "is_huawei", False):
+        raise dev.DeviceError("configure replace و SCP restore برای Huawei VRP پشتیبانی نمی‌شود.")
     try:
         from netmiko import file_transfer
     except Exception as exc:  # pragma: no cover

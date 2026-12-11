@@ -32,9 +32,12 @@ def _restrict_permissions() -> None:
     user = os.environ.get("USERNAME") or ""
     if not user:
         return
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    icacls = os.path.join(system_root, "System32", "icacls.exe")
     with contextlib.suppress(OSError, subprocess.SubprocessError):
-        # حذف ارث‌بری و دادن دسترسی کامل فقط به کاربر جاری
-        subprocess.run(["icacls", str(KEY_PATH), "/inheritance:r",
+        # مسیر executable ثابت و shell خاموش است؛ حذف ارث‌بری و دادن دسترسی
+        # کامل فقط به کاربر جاری.
+        subprocess.run([icacls, str(KEY_PATH), "/inheritance:r",
                         "/grant:r", f"{user}:(F)"],
                        capture_output=True, timeout=10, check=False,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

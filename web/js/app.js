@@ -589,6 +589,7 @@ async function handleAction(action, el, ev) {
     case 'backup-run-all': await runBackupAll(); break;
     case 'sched-save': await saveSchedule(); break;
     case 'snap-restore': await openRestore(Number(el.getAttribute('data-id'))); break;
+    case 'snap-convert': await convertSnapshot(Number(el.getAttribute('data-id'))); break;
     case 'snap-pin': {
       const id = Number(el.getAttribute('data-id'));
       const pinned = el.getAttribute('data-pinned') === '1';
@@ -786,7 +787,13 @@ async function handleAction(action, el, ev) {
 
     /* ---------- کاربران و تنظیمات ---------- */
     case 'user-new': openUserModal(); break;
-    case 'user-edit': openUserModal({ id: Number(el.getAttribute('data-id')) }); break;
+    case 'user-edit': {
+      const id = Number(el.getAttribute('data-id'));
+      const user = (State.users || []).find((x) => x.id === id);
+      if (user) openUserModal(user);
+      else toast('اطلاعات کاربر برای ویرایش در دسترس نیست.', 'err');
+      break;
+    }
     case 'user-del': {
       const id = Number(el.getAttribute('data-id'));
       confirmBox('حذف کاربر', 'این کاربر و تمام نشست‌های فعالش حذف می‌شود.', async () => {
@@ -880,8 +887,13 @@ async function doImport() {
     closeModal();
     State.intent = res.intent;
     State.scan = res.scan;
-    toast(`پیکربندی تحلیل شد — امتیاز امنیتی: ${fa(res.scan.score)} (${res.scan.grade})`,
-      'ok', 'بارگذاری موفق');
+    if (res.scan && res.scan.supported === false) {
+      toast('پیکربندی ذخیره شد؛ اسکن Cisco برای این پلتفرم معتبر نیست و امتیازی ساخته نشد.',
+        'warn', 'بارگذاری موفق · بدون اسکن امنیتی');
+    } else {
+      toast(`پیکربندی تحلیل شد — امتیاز امنیتی: ${fa(res.scan.score)} (${res.scan.grade})`,
+        'ok', 'بارگذاری موفق');
+    }
     State.wizardStep = 1;
     await loadSnapshots();
     await navigate('wizard');
@@ -1015,6 +1027,12 @@ async function dryRun() {
 
 async function runScan(source) {
   if (!State.deviceId) { toast('ابتدا دستگاه را انتخاب کنید.', 'warn'); return; }
+  const selected = State.devices.find((item) => item.id === State.deviceId) || {};
+  if (selected.device_type === 'huawei_vrp') {
+    toast('قواعد اسکن فعلی Cisco IOS برای Huawei VRP معتبر نیستند؛ امتیازی نمایش داده نمی‌شود.',
+      'warn', 'اسکن Huawei در دسترس نیست');
+    return;
+  }
   const res = await apiTry(`/api/devices/${State.deviceId}/scan`,
     { method: 'POST', body: { source } },
     source === 'live' ? 'در حال اتصال و اسکن دستگاه…' : 'در حال اسکن…');
@@ -1058,6 +1076,97 @@ async function viewSnapshot(id) {
      { text: '⬇ دانلود', onClick: () => download(`config-${id}.cfg`, res.raw_config) },
      { text: '↩ بازگردانی روی دستگاه', cls: 'ok', onClick: () => { closeModal(); openRestore(id); } },
      { text: 'بستن', cls: 'ghost' }], true);
+}
+
+async function convertSnapshot(id) {
+  const snapshot = (State.snapshots || []).find((item) => item.id === id);
+  if (!snapshot || !['cisco', 'huawei'].includes(snapshot.source_vendor)) {
+    toast('فروشندهٔ فایل پشتیبان با اطمینان تشخیص داده نشد.', 'warn');
+    return;
+  }
+  const targetType = snapshot.source_vendor === 'huawei' ? 'cisco_ios' : 'huawei_vrp';
+  const preview = await apiTry(`/api/snapshots/${id}/convert`, {
+    method: 'POST', body: { target_device_type: targetType, interface_map: {} },
+  }, 'در حال تحلیل و ساخت پیش‌نمایش تبدیل…');
+  if (preview) renderConversionPreview(id, targetType, preview, '{}');
+}
+
+function renderConversionPreview(id, targetType, result, mapText = '{}') {
+  const target = targetType === 'huawei_vrp'
+    ? 'Huawei VRP · S5735/S5736' : 'Cisco IOS/IOS-XE';
+  const missing = (result.interfaces || []).filter((item) => !item.mapped);
+  const lossRows = (result.losses || []).slice(0, 100).map((item) => `
+    <li>${item.line ? `خط ${fa(item.line)} · ` : ''}<code>${esc(item.context || '')}</code>
+      ${item.command ? `<span class="mono">${esc(item.command)}</span> — ` : ''}${esc(item.reason || '')}</li>`).join('');
+  const body = `
+    <div class="alert danger"><span class="ic">⚠️</span><div>
+      این فقط <b>پیش‌نمایش تبدیل</b> است؛ سامانه آن را روی هیچ دستگاهی اعمال نمی‌کند.
+      پیکربندی خام Cisco و Huawei قابل بازپخش مستقیم روی فروشنده دیگر نیست.</div></div>
+    <div class="alert info"><span class="ic">ℹ️</span><div>
+      مبدأ: <b>${esc(result.source_vendor || 'نامشخص')}</b> · مقصد: <b>${esc(target)}</b>
+      ${result.source_model ? ` · مدل مبدأ: ${esc(result.source_model)}` : ''}
+      ${result.source_version ? ` · نسخه مبدأ: ${esc(result.source_version)}` : ''}
+      ${targetType === 'huawei_vrp' ? ` · نسخه VRP مقصد: ${esc(result.target_version || 'نامشخص')}` : ''}
+    </div></div>
+    ${(result.warnings || []).length ? `<div class="alert warn"><span class="ic">📌</span><div>
+      ${(result.warnings || []).map((item) => '• ' + esc(item)).join('<br>')}</div></div>` : ''}
+    ${(result.errors || []).length ? `<div class="alert danger"><span class="ic">⛔</span><div>
+      ${(result.errors || []).map((item) => '• ' + esc(item)).join('<br>')}</div></div>` : ''}
+    <div class="grid g3 mb">
+      <div class="list-item"><div><div class="ttl">${fa((result.interfaces || []).length)}</div>
+        <div class="sub">پورت‌های فیزیکی مبدأ</div></div></div>
+      <div class="list-item"><div><div class="ttl">${fa(result.mapped_interfaces || 0)}</div>
+        <div class="sub">پورت‌های دارای نگاشت</div></div></div>
+      <div class="list-item"><div><div class="ttl">${fa(result.loss_count || 0)}</div>
+        <div class="sub">ویژگی/دستور منتقل‌نشده</div></div></div>
+    </div>
+    ${(result.interfaces || []).length ? `<div class="field">
+      <label>نگاشت دستی پورت‌ها (JSON؛ نام مبدأ به نام دقیق پورت مقصد)</label>
+      <textarea id="convertInterfaceMap" rows="4" class="mono" spellcheck="false">${esc(mapText)}</textarea>
+      <div class="help">شماره‌گذاری پورت‌ها بین Cisco و Huawei یکسان فرض نمی‌شود.
+        ${missing.length ? `پورت‌های نیازمند نگاشت: ${missing.map((i) => esc(i.source)).join('، ')}`
+      : 'برای تغییر نگاشت می‌توانید JSON را ویرایش کنید.'}
+        نمونه: {"GigabitEthernet1/0/1":"GigabitEthernet0/0/1"}</div></div>` : ''}
+    ${targetType === 'huawei_vrp' ? `<div class="field">
+      <label>نسخه دقیق VRP مقصد (اختیاری، برای هشدارهای نسخه‌ای)</label>
+      <input id="convertTargetVersion" value="${attr(result.target_version || '')}"
+        placeholder="پس از اجرای دستور display version وارد کنید"></div>` : ''}
+    ${lossRows ? `<details class="card mt"><summary><b>جزئیات موارد منتقل‌نشده</b></summary>
+      <ol class="mt">${lossRows}</ol>
+      ${(result.loss_count || 0) > 100 ? `<div class="help">۱۰۰ مورد اول از ${fa(result.loss_count)} مورد نمایش داده شده است.</div>` : ''}
+    </details>` : ''}
+    <div class="sec-divider">خروجی تبدیل‌شده — فقط subset پشتیبانی‌شده</div>
+    <div class="code">${highlight(result.config || '')}</div>
+    <div class="alert warn mt"><span class="ic">🧪</span><div>
+      حتی اگر loss صفر باشد، خروجی باید با نسخه و مدل دقیق مقصد در آزمایشگاه بررسی شود.
+      <b>قابلیت اعمال خودکار خاموش است.</b></div></div>`;
+  openModal(`پیش‌نمایش تبدیل snapshot #${fa(id)} → ${target}`, body, [
+    { text: '↻ پیش‌نمایش با نگاشت', cls: 'primary', onClick: async () => {
+      let interfaceMap = {};
+      const mapEl = document.getElementById('convertInterfaceMap');
+      if (mapEl && mapEl.value.trim()) {
+        try {
+          interfaceMap = JSON.parse(mapEl.value);
+          if (!interfaceMap || Array.isArray(interfaceMap) || typeof interfaceMap !== 'object') {
+            throw new Error('ساختار باید یک شیء JSON باشد.');
+          }
+        } catch (err) {
+          toast(`JSON نگاشت نامعتبر است: ${err.message}`, 'warn');
+          return;
+        }
+      }
+      const targetVersion = document.getElementById('convertTargetVersion')?.value || '';
+      const next = await apiTry(`/api/snapshots/${id}/convert`, {
+        method: 'POST', body: { target_device_type: targetType, interface_map: interfaceMap,
+          target_version: targetVersion },
+      }, 'در حال بازتولید پیش‌نمایش…');
+      if (next) renderConversionPreview(id, targetType, next, JSON.stringify(interfaceMap, null, 2));
+    } },
+    { text: '📋 کپی خروجی', onClick: () => copyText(result.config || '') },
+    { text: '⬇ دانلود خروجی', onClick: () => download(
+      `converted-${targetType}-${id}.cfg`, result.config || '') },
+    { text: 'بستن', cls: 'ghost' },
+  ], true);
 }
 
 /* ---------- پشتیبان‌گیری ---------- */
@@ -1186,6 +1295,18 @@ async function openRestore(snapshotId) {
 
   const integ = pv.integrity || {};
   const changed = (pv.diff || []).filter((d) => d.type !== 'same');
+  if (pv.can_restore !== true) {
+    openModal(`پیش‌نمایش غیرقابل‌اعمال نسخه #${fa(snapshotId)}`, `
+      <div class="alert danger"><span class="ic">🛑</span><div>
+        ${esc(integ.message || 'بازگردانی خام برای این نسخه یا پلتفرم غیرفعال است.')}
+        <br>هیچ فرمانی ارسال نخواهد شد.</div></div>
+      ${(pv.warnings || []).length ? `<div class="alert warn"><span class="ic">⚠️</span><div>
+        ${pv.warnings.map((w) => '• ' + esc(w)).join('<br>')}</div></div>` : ''}
+      <div class="d mb">${fa((pv.commands || []).length)} فرمان نمایشی؛ فقط برای بازبینی. اعمال خودکار در دسترس نیست.</div>
+      ${(pv.commands || []).length ? `<div class="code">${highlight((pv.commands || []).slice(0, 300).join('\n'))}</div>` : ''}`,
+    [{ text: 'بستن', cls: 'ghost' }], true);
+    return;
+  }
   openModal(`بازگردانی نسخه #${fa(snapshotId)} روی ${dev.name}`, `
     ${integ.status === 'mismatch'
       ? `<div class="alert danger"><span class="ic">⛔</span><div>${esc(integ.message)}
@@ -1555,9 +1676,17 @@ async function collectTelemetry() {
     { method: 'POST', body: { resolve_dns: true } },
     'در حال اتصال و خواندن وضعیت پورت‌ها…');
   if (!res) return;
+  const omitted = (res.not_collected_operations || []).length;
+  const failed = (res.failed_operations || []).length;
+  const partial = omitted + failed > 0;
+  const suffix = [
+    omitted ? `${fa(omitted)} معیار به‌دلیل محدودیت پلتفرم جمع‌آوری نشد` : '',
+    failed ? `${fa(failed)} فرمان خواندنی ناموفق بود` : '',
+  ].filter(Boolean).join(' · ');
   toast(`${fa(res.ports)} پورت خوانده شد · ${fa(res.up)} فعال · `
-    + `${fa(res.events)} تغییر ثبت شد · ${fa(res.endpoints)} دستگاه شناسایی شد`,
-    'ok', 'پایش کامل شد');
+    + `${fa(res.events)} تغییر ثبت شد · ${fa(res.endpoints)} دستگاه شناسایی شد`
+    + (suffix ? ` · ${suffix}` : ''),
+    partial ? 'warn' : 'ok', partial ? 'پایش محدود انجام شد' : 'پایش کامل شد');
   await navigate(State.view === 'health' ? 'health' : 'links');
 }
 
@@ -1603,14 +1732,15 @@ function openUserModal(u) {
   openModal(editing ? 'ویرایش کاربر' : 'کاربر جدید', `
     ${editing ? '' : `<div class="field"><label>نام کاربری <span class="req">*</span></label>
       <input type="text" id="uuName" class="mono"></div>`}
-    <div class="field"><label>نام کامل</label><input type="text" id="uuFull"></div>
+    <div class="field"><label>نام کامل</label>
+      <input type="text" id="uuFull" value="${attr(editing ? (u.full_name || '') : '')}"></div>
     <div class="field"><label>نقش</label><select id="uuRole">
-      <option value="viewer">بیننده — فقط مشاهده</option>
-      <option value="operator">اپراتور — پیکربندی و اعمال</option>
-      <option value="admin">مدیر — دسترسی کامل</option></select></div>
+      <option value="viewer" ${editing && u.role === 'viewer' ? 'selected' : ''}>بیننده — فقط مشاهده</option>
+      <option value="operator" ${editing && u.role === 'operator' ? 'selected' : ''}>اپراتور — پیکربندی و اعمال</option>
+      <option value="admin" ${editing && u.role === 'admin' ? 'selected' : ''}>مدیر — دسترسی کامل</option></select></div>
     <div class="field"><label>گذرواژه ${editing ? '(برای تغییر پر کنید)' : '*'}</label>
       <input type="password" id="uuPass" class="mono"></div>
-    ${editing ? `<label class="switch"><input type="checkbox" id="uuActive" checked>
+    ${editing ? `<label class="switch"><input type="checkbox" id="uuActive" ${u.is_active ? 'checked' : ''}>
       <span class="track"></span><span class="lbl">حساب فعال باشد</span></label>` : ''}`,
     [{
       text: editing ? 'ذخیره' : 'ایجاد کاربر', cls: 'primary', onClick: async () => {
@@ -1645,9 +1775,10 @@ async function saveSettings() {
 }
 
 async function changePassword() {
-  const cards = document.querySelectorAll('#view .card');
-  const inputs = cards[1].querySelectorAll('input[type=password]');
+  const inputs = document.querySelectorAll('#accountCard input[type=password]');
+  if (inputs.length !== 3) { toast('فرم تغییر گذرواژه در دسترس نیست.', 'err'); return; }
   const [cur, nw, rep] = Array.from(inputs).map((i) => i.value);
+  if (!cur || !nw || !rep) { toast('هر سه گذرواژه را وارد کنید.', 'warn'); return; }
   if (nw !== rep) { toast('گذرواژه جدید و تکرار آن یکسان نیستند.', 'warn'); return; }
   const res = await apiTry('/api/change-password',
     { method: 'POST', body: { current: cur, new: nw } }, 'در حال تغییر گذرواژه…');

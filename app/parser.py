@@ -122,7 +122,28 @@ def _search_global(globals_: list[str], pattern: str) -> re.Match | None:
 
 # ------------------------------------------------------------------ تحلیل کل
 def parse_config(config: str) -> dict[str, Any]:
-    """خروجی: {'facts': {...}, 'intent': {...}, 'raw_blocks': n}"""
+    """تحلیل Cisco IOS یا Huawei VRP به مدل نیت مشترک و حفظ تشخیص مبهم.
+
+    برای ورودی مختلط، parser فقط یک ساختار کمکی می‌سازد و facts آن را صریحاً
+    «mixed» علامت می‌زند؛ مصرف‌کننده‌های حساس (تبدیل/بازگردانی) باید fail-closed
+    باشند و نباید از این خروجی به‌عنوان پیکربندی قابل اعمال استفاده کنند.
+    """
+    from . import huawei, platforms
+
+    detected = platforms.detect_vendor(config)
+    if detected == "huawei" or (detected == "mixed" and huawei.looks_like_config(config)):
+        result = huawei.parse_config(config)
+    else:
+        result = _parse_ios_config(config)
+    result["facts"]["vendor"] = detected
+    result["facts"]["platform"] = (
+        "huawei_s57xx" if detected == "huawei" else
+        "cisco_ios" if detected == "cisco" else detected)
+    return result
+
+
+def _parse_ios_config(config: str) -> dict[str, Any]:
+    """استخراج running-config از Cisco IOS/IOS-XE به facts و Intent."""
     blocks, globals_ = split_blocks(config)
     facts = _extract_facts(blocks, globals_, config)
     intent = _facts_to_intent(facts)
@@ -138,9 +159,9 @@ def _extract_facts(blocks: list[Block], globals_: list[str], raw: str) -> dict[s
     f["hostname"] = m.group(1) if m else ""
     m = _search_global(globals_, r"^ip domain[- ]name\s+(\S+)")
     f["domain_name"] = m.group(1) if m else ""
-    m = re.search(r"^version\s+([\d.]+)", raw, re.M)
+    m = re.search(r"^version\s+([\d.]+)", raw, re.MULTILINE)
     f["ios_version"] = m.group(1) if m else ""
-    f["is_iosxe"] = bool(re.search(r"IOS-XE|iosxe|boot system.*packages\.conf", raw, re.I))
+    f["is_iosxe"] = bool(re.search(r"IOS-XE|iosxe|boot system.*packages\.conf", raw, re.IGNORECASE))
 
     # ---- سرویس‌ها و پرچم‌های سراسری
     f["service_password_encryption"] = _has_global(globals_, r"^service password-encryption")
@@ -425,15 +446,15 @@ def _parse_interface(b: Block) -> dict[str, Any]:
     joined = "\n".join(ch)
 
     def g(pattern: str, idx: int = 1, default: str = "") -> str:
-        m = re.search(pattern, joined, re.M)
+        m = re.search(pattern, joined, re.MULTILINE)
         return m.group(idx) if m else default
 
     mode = "unknown"
-    if re.search(r"^ switchport mode trunk|^switchport mode trunk", joined, re.M):
+    if re.search(r"^ switchport mode trunk|^switchport mode trunk", joined, re.MULTILINE):
         mode = "trunk"
-    elif re.search(r"^switchport mode access", joined, re.M):
+    elif re.search(r"^switchport mode access", joined, re.MULTILINE):
         mode = "access"
-    elif re.search(r"^no switchport", joined, re.M) or re.search(r"^ip address ", joined, re.M):
+    elif re.search(r"^no switchport", joined, re.MULTILINE) or re.search(r"^ip address ", joined, re.MULTILINE):
         mode = "routed"
     elif name.startswith("Vlan"):
         mode = "svi"
@@ -443,32 +464,32 @@ def _parse_interface(b: Block) -> dict[str, Any]:
         "short": V.short_interface(name),
         "description": g(r"^description\s+(.*)$"),
         "mode": mode,
-        "shutdown": bool(re.search(r"^shutdown\s*$", joined, re.M)),
+        "shutdown": bool(re.search(r"^shutdown\s*$", joined, re.MULTILINE)),
         "access_vlan": int(g(r"^switchport access vlan\s+(\d+)", default="0") or 0),
         "voice_vlan": int(g(r"^switchport voice vlan\s+(\d+)", default="0") or 0),
         "native_vlan": int(g(r"^switchport trunk native vlan\s+(\d+)", default="0") or 0),
         "allowed_vlans": g(r"^switchport trunk allowed vlan\s+(.*)$"),
         "ip_address": g(r"^ip address\s+(\S+)"),
         "ip_mask": g(r"^ip address\s+\S+\s+(\S+)"),
-        "portfast": bool(re.search(r"^spanning-tree portfast", joined, re.M)),
-        "bpduguard": bool(re.search(r"^spanning-tree bpduguard enable", joined, re.M)),
-        "bpdufilter": bool(re.search(r"^spanning-tree bpdufilter enable", joined, re.M)),
-        "root_guard": bool(re.search(r"^spanning-tree guard root", joined, re.M)),
-        "loop_guard": bool(re.search(r"^spanning-tree guard loop", joined, re.M)),
-        "port_security": bool(re.search(r"^switchport port-security\s*$", joined, re.M)),
+        "portfast": bool(re.search(r"^spanning-tree portfast", joined, re.MULTILINE)),
+        "bpduguard": bool(re.search(r"^spanning-tree bpduguard enable", joined, re.MULTILINE)),
+        "bpdufilter": bool(re.search(r"^spanning-tree bpdufilter enable", joined, re.MULTILINE)),
+        "root_guard": bool(re.search(r"^spanning-tree guard root", joined, re.MULTILINE)),
+        "loop_guard": bool(re.search(r"^spanning-tree guard loop", joined, re.MULTILINE)),
+        "port_security": bool(re.search(r"^switchport port-security\s*$", joined, re.MULTILINE)),
         "ps_maximum": int(g(r"^switchport port-security maximum\s+(\d+)", default="0") or 0),
         "ps_violation": g(r"^switchport port-security violation\s+(\S+)"),
         "ps_sticky": bool(re.search(r"port-security mac-address sticky", joined)),
-        "storm_control": bool(re.search(r"^storm-control", joined, re.M)),
-        "dhcp_snoop_trust": bool(re.search(r"^ip dhcp snooping trust", joined, re.M)),
+        "storm_control": bool(re.search(r"^storm-control", joined, re.MULTILINE)),
+        "dhcp_snoop_trust": bool(re.search(r"^ip dhcp snooping trust", joined, re.MULTILINE)),
         "dhcp_snoop_limit": int(g(r"^ip dhcp snooping limit rate\s+(\d+)", default="0") or 0),
-        "arp_inspect_trust": bool(re.search(r"^ip arp inspection trust", joined, re.M)),
-        "ip_source_guard": bool(re.search(r"^ip verify source", joined, re.M)),
-        "nonegotiate": bool(re.search(r"^switchport nonegotiate", joined, re.M)),
-        "cdp_disabled": bool(re.search(r"^no cdp enable", joined, re.M)),
-        "dot1x": bool(re.search(r"^(dot1x pae|access-session port-control|authentication port-control)", joined, re.M)),
-        "mab": bool(re.search(r"^mab", joined, re.M)),
-        "protected": bool(re.search(r"^switchport protected", joined, re.M)),
+        "arp_inspect_trust": bool(re.search(r"^ip arp inspection trust", joined, re.MULTILINE)),
+        "ip_source_guard": bool(re.search(r"^ip verify source", joined, re.MULTILINE)),
+        "nonegotiate": bool(re.search(r"^switchport nonegotiate", joined, re.MULTILINE)),
+        "cdp_disabled": bool(re.search(r"^no cdp enable", joined, re.MULTILINE)),
+        "dot1x": bool(re.search(r"^(dot1x pae|access-session port-control|authentication port-control)", joined, re.MULTILINE)),
+        "mab": bool(re.search(r"^mab", joined, re.MULTILINE)),
+        "protected": bool(re.search(r"^switchport protected", joined, re.MULTILINE)),
         "acl_in": g(r"^ip access-group\s+(\S+)\s+in"),
         "acl_out": g(r"^ip access-group\s+(\S+)\s+out"),
         "channel_group": int(g(r"^channel-group\s+(\d+)", default="0") or 0),
@@ -687,26 +708,58 @@ def _iface_to_intent(i: dict[str, Any]) -> dict[str, Any]:
 
 # ----------------------------------------------- تحلیل خروجی show interfaces
 def parse_interface_status(text: str) -> list[dict[str, Any]]:
-    """تحلیل «show interfaces status»."""
+    """تحلیل قالب Cisco `show interfaces status` و Huawei `display interface brief`."""
     rows: list[dict[str, Any]] = []
+    huawei_iface = re.compile(
+        r"^(?:GE|XGE|10GE|FE|GigabitEthernet|XGigabitEthernet|"
+        r"TenGigabitEthernet|FastEthernet|Ethernet|Eth-Trunk|Port-channel|"
+        r"Vlanif|Vlan)\d+(?:/\d+){0,3}$", re.IGNORECASE)
     for line in text.splitlines():
+        stripped = line.strip()
         m = re.match(
             r"^(\S+)\s+(.{0,19}?)\s{2,}(connected|notconnect|disabled|err-disabled|monitoring|inactive)"
-            r"\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$", line.strip())
+            r"\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$", stripped)
         if m:
             rows.append({
                 "port": m.group(1), "name": m.group(2).strip(), "status": m.group(3),
                 "vlan": m.group(4), "duplex": m.group(5), "speed": m.group(6),
                 "type": m.group(7).strip(),
             })
+            continue
+        # VRP brief output reports physical and protocol state instead of
+        # Cisco's connected/notconnect vocabulary. Keep the public row shape.
+        parts = stripped.split()
+        if len(parts) >= 3 and huawei_iface.fullmatch(parts[0]):
+            phy = parts[1].lower()
+            protocol = parts[2].lower()
+            if phy not in {"up", "down", "*down"}:
+                continue
+            status = ("connected" if phy == "up" and protocol == "up" else
+                      "disabled" if phy == "*down" else "notconnect")
+            rows.append({"port": parts[0], "name": "", "status": status,
+                         "vlan": "—", "duplex": "", "speed": "", "type": ""})
     return rows
 
 
 def parse_mac_table(text: str) -> list[dict[str, Any]]:
-    """تحلیل «show mac address-table»."""
+    """تحلیل MAC table در قالب‌های IOS و Huawei VRP."""
     out = []
     for line in text.splitlines():
         m = re.match(r"^\s*(\d+|All)\s+([0-9a-fA-F.]{14})\s+(\S+)\s+(\S+)", line)
+        if m:
+            out.append({"vlan": m.group(1), "mac": m.group(2),
+                        "type": m.group(3), "port": m.group(4)})
+            continue
+        # Common VRP format: MAC, VLAN/VSI/BD, learned-from interface, type.
+        m = re.match(r"^\s*([0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4})\s+"
+                     r"(\d+)\s+(\S+)\s+(\S+)", line)
+        if m:
+            out.append({"vlan": m.group(2), "mac": m.group(1),
+                        "type": m.group(4), "port": m.group(3)})
+            continue
+        # Also accept VID-first VRP tables while keeping the output explicit.
+        m = re.match(r"^\s*(\d+)\s+([0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4})\s+"
+                     r"(\S+)\s+(\S+)", line)
         if m:
             out.append({"vlan": m.group(1), "mac": m.group(2),
                         "type": m.group(3), "port": m.group(4)})
@@ -714,18 +767,23 @@ def parse_mac_table(text: str) -> list[dict[str, Any]]:
 
 
 def parse_version(text: str) -> dict[str, str]:
-    """استخراج مدل، نسخه و شماره سریال از «show version»."""
-    out = {"model": "", "version": "", "serial": "", "uptime": ""}
+    """استخراج مدل، نسخه و شماره سریال Cisco یا Huawei از خروجی نسخه."""
+    from . import huawei
+
+    if re.search(r"Huawei Versatile Routing Platform|VRP \(R\)|\bV\d{3}R\d{3}",
+                 text or "", re.IGNORECASE):
+        return huawei.parse_version(text)
+    out = {"vendor": "cisco", "model": "", "version": "", "serial": "", "uptime": ""}
     m = re.search(r"(?:Cisco IOS Software.*?Version|Version)\s+([\w.()]+)", text)
     if m:
         out["version"] = m.group(1).strip(",")
     # ترجیح به «Model Number:» سپس خط «cisco <مدل>» — با رد کردن بنر
     # «Cisco IOS Software …» که کلمه IOS را به‌اشتباه مدل می‌کرد
-    m = (re.search(r"Model Number\s*:\s*(\S+)", text, re.I)
-         or re.search(r"^cisco\s+(?!IOS\b)(\S+)", text, re.M | re.I))
+    m = (re.search(r"Model Number\s*:\s*(\S+)", text, re.IGNORECASE)
+         or re.search(r"^cisco\s+(?!IOS\b)(\S+)", text, re.MULTILINE | re.IGNORECASE))
     if m:
         out["model"] = m.group(1)
-    m = re.search(r"(?:System Serial Number|Processor board ID)\s*:?\s*(\S+)", text, re.I)
+    m = re.search(r"(?:System Serial Number|Processor board ID)\s*:?\s*(\S+)", text, re.IGNORECASE)
     if m:
         out["serial"] = m.group(1)
     m = re.search(r"uptime is (.+)", text)

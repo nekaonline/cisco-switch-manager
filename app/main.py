@@ -7,13 +7,33 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+)
 from fastapi.staticfiles import StaticFiles
 
-from . import alerts
+from . import (
+    alerts,
+    auth,
+    backup,
+    conversion,
+    db,
+    generator,
+    golden,
+    history,
+    huawei_generator,
+    parser,
+    platforms,
+    portroles,
+    reports,
+    scheduler,
+    telemetry,
+)
 from . import audit as audit_engine
-from . import auth, backup, db, device as dev, generator, golden, history, parser
-from . import portroles, reports, scheduler, telemetry
+from . import device as dev
 from . import validators as V
 from .cryptobox import decrypt, encrypt
 from .schema import (
@@ -139,11 +159,17 @@ def log(user: dict, request: Request, action: str, target: str = "",
                   severity, auth.client_mac(ip))
 
 
-def get_device(device_id: int) -> dict[str, Any]:
+def get_device(device_id: int, allow_unknown_platform: bool = False) -> dict[str, Any]:
     row = db.query_one("SELECT * FROM devices WHERE id=?", (device_id,))
     if not row:
         raise HTTPException(status_code=404, detail="دستگاه یافت نشد.")
-    return dict(row)
+    device = dict(row)
+    if (not allow_unknown_platform
+            and platforms.vendor_for_device_type(device.get("device_type")) == "unknown"):
+        raise HTTPException(
+            status_code=409,
+            detail="نوع پلتفرم این دستگاه ناشناخته است؛ پیش از هر عملیات، نوع دستگاه را اصلاح کنید.")
+    return device
 
 
 def public_device(row: dict[str, Any]) -> dict[str, Any]:
@@ -217,12 +243,31 @@ def store_snapshot(device_id: int, raw: str, source: str, username: str,
 
 
 def record_scan(device_id: int, snapshot_id: int | None, facts: dict[str, Any],
-                username: str, update_device: bool = True) -> tuple[int, dict[str, Any]]:
+                username: str, update_device: bool = True) -> tuple[int | None, dict[str, Any]]:
     """اجرای اسکن امنیتی، ثبت نتیجه و به‌روزرسانی امتیاز دستگاه.
 
     این مسیر از چند نقطه (بازخوانی، بارگذاری، اعمال، بازگردانی) فراخوانی می‌شود
-    و در یک تابع متمرکز شده تا رفتار همه‌جا یکسان بماند.
+    و در یک تابع متمرکز شده تا رفتار همه‌جا یکسان بماند. قواعد CIS موجود برای
+    IOS هستند؛ امتیاز آن‌ها برای VRP گزارش یا به‌عنوان ریسک Huawei ذخیره نمی‌شود.
     """
+    device = db.query_one("SELECT device_type FROM devices WHERE id=?", (device_id,))
+    vendor = platforms.vendor_for_device_type(device["device_type"]) if device else "unknown"
+    facts_vendor = facts.get("vendor", "unknown")
+    if vendor != "cisco" or facts_vendor != "cisco":
+        if vendor == "huawei":
+            message = "اسکن CIS Cisco IOS برای Huawei VRP معتبر نیست؛ هیچ امتیاز امنیتی ساخته نشد."
+        elif vendor != "cisco":
+            message = "پلتفرم دستگاه ناشناخته است؛ اسکن Cisco اجرا نشد و امتیازی ساخته نشد."
+        else:
+            message = (
+                "فروشندهٔ پیکربندی با Cisco هم‌خوان/قابل تشخیص نیست؛ هیچ اسکن یا امتیازی ساخته نشد.")
+        if update_device and device:
+            db.execute("UPDATE devices SET risk_score=-1 WHERE id=?", (device_id,))
+        return None, {
+            "supported": False, "score": None, "grade": "N/A", "counts": {},
+            "total": 0, "by_category": {}, "findings": [], "checks_run": 0,
+            "passed": 0, "message": message,
+        }
     scan = audit_engine.run_scan(facts)
     scan_id = db.execute(
         "INSERT INTO scans(device_id, snapshot_id, score, grade, counts, findings, "
@@ -243,6 +288,58 @@ def get_snapshot(snapshot_id: int) -> dict[str, Any]:
     return dict(row)
 
 
+def snapshot_vendor(snapshot: dict[str, Any], device_row: dict[str, Any]) -> str:
+    """فروشنده را از نحو خام snapshot تشخیص بده؛ نوع فعلی دستگاه حدس نمی‌شود."""
+    detected = platforms.detect_vendor(snapshot.get("raw_config") or "")
+    if detected in ("cisco", "huawei", "mixed"):
+        return detected
+    try:
+        parsed = json.loads(snapshot.get("parsed") or "{}")
+    except (json.JSONDecodeError, TypeError):
+        parsed = {}
+    facts = parsed.get("facts") if isinstance(parsed, dict) else {}
+    vendor = (facts or {}).get("vendor") if isinstance(facts, dict) else ""
+    if vendor in ("cisco", "huawei"):
+        return vendor
+    # Unknown is intentionally not replaced with the current device type: a
+    # manually uploaded file could belong to another platform.
+    return "unknown"
+
+
+def scan_is_cisco(scan_row: dict[str, Any], device_row: dict[str, Any]) -> bool:
+    """اعتبار Cisco یک scan را هم از دستگاه و هم از snapshot مبدأ بررسی کن."""
+    if not platforms.is_cisco(device_row.get("device_type")):
+        return False
+    snapshot_id = scan_row["snapshot_id"]
+    if not snapshot_id:
+        # Legacy scans from generated Intent have no raw snapshot to inspect.
+        return True
+    snapshot = db.query_one(
+        "SELECT id, device_id, substr(raw_config,1,65536) AS raw_config, parsed "
+        "FROM snapshots WHERE id=?", (snapshot_id,))
+    return bool(snapshot and snapshot_vendor(dict(snapshot), device_row) == "cisco")
+
+
+def validate_import_vendor(raw_config: str, device_row: dict[str, Any]) -> None:
+    """جلوگیری از دورزدن preview تبدیل از مسیر paste/upload آفلاین."""
+    source_vendor = platforms.detect_vendor(raw_config)
+    target_vendor = platforms.vendor_for_device_type(device_row.get("device_type"))
+    if source_vendor == "mixed":
+        raise HTTPException(
+            status_code=400,
+            detail="ورودی شامل نحو چند فروشنده است؛ ابتدا آن را جدا کنید و از پیش‌نمایش تبدیل استفاده کنید.")
+    if source_vendor == "unknown":
+        raise HTTPException(
+            status_code=400,
+            detail="فروشندهٔ پیکربندی با اطمینان تشخیص داده نشد؛ برای جلوگیری از "
+                   "تبدیل اشتباه، snapshot و Intent ذخیره نشدند.")
+    if source_vendor != target_vendor:
+        raise HTTPException(
+            status_code=400,
+            detail="بارگذاری پیکربندی بین Cisco و Huawei به‌عنوان intent مسدود است؛ "
+                   "از پیش‌نمایش تبدیل بین‌فروشنده‌ای استفاده کنید.")
+
+
 def device_credentials(row: dict[str, Any]) -> tuple[str, str]:
     return decrypt(row["password_enc"]), decrypt(row["secret_enc"])
 
@@ -253,6 +350,24 @@ def intent_for_role(intent: dict[str, Any], user: dict[str, Any]) -> dict[str, A
     متن‌باز ببیند؛ این دسترسی فقط برای اپراتور/مدیری که واقعاً قرار است
     پیکربندی را اعمال کند لازم است."""
     return history.mask_secret_fields(intent) if user["role"] == "viewer" else intent
+
+
+def generate_for_device(device_row: dict[str, Any], intent: dict[str, Any],
+                        sections: list[str] | None = None) -> dict[str, Any]:
+    """انتخاب مولد CLI بر اساس پلتفرم ثبت‌شده دستگاه."""
+    try:
+        platform = platforms.get_platform(device_row.get("device_type"))
+    except ValueError as exc:
+        return {
+            "sections": [], "config": "", "warnings": [],
+            "errors": [{"section": "platform", "field": "نوع دستگاه",
+                        "message": str(exc)}],
+            "safe_to_apply": False,
+        }
+    if platform.vendor == "huawei":
+        return huawei_generator.generate(
+            intent, sections, target_version=device_row.get("ios_version", ""))
+    return generator.generate(intent, sections)
 
 
 # ================================================================== صفحات
@@ -434,6 +549,8 @@ async def api_device_create(request: Request) -> dict[str, Any]:
     if host:
         host = V.ipv4(host, "آدرس دستگاه") if host[0].isdigit() else V.domain(host, "آدرس دستگاه")
     now = db.now()
+    device_type = V.choice(data.get("device_type", "cisco_ios"), "نوع دستگاه",
+                            list(platforms.PLATFORMS), "cisco_ios")
     device_id = db.execute(
         "INSERT INTO devices(name, host, port, username, password_enc, secret_enc, "
         "device_type, site, tags, notes, created_at, updated_at) "
@@ -442,12 +559,12 @@ async def api_device_create(request: Request) -> dict[str, Any]:
          V.safe_text(data.get("username"), "نام کاربری دستگاه", 64),
          encrypt(str(data.get("password") or "")),
          encrypt(str(data.get("secret") or "")),
-         V.choice(data.get("device_type", "cisco_ios"), "نوع دستگاه",
-                  ["cisco_ios", "cisco_xe", "cisco_nxos", "cisco_s300"], "cisco_ios"),
+         device_type,
          V.safe_text(data.get("site"), "سایت", 64),
          V.safe_text(data.get("tags"), "برچسب‌ها", 120),
          V.safe_text(data.get("notes"), "یادداشت", 500), now, now))
     intent = new_intent()
+    intent["meta"]["platform"] = platforms.get_platform(device_type).intent_platform
     intent["system"]["hostname"] = _safe_hostname(data.get("hostname") or name)
     save_intent(device_id, intent, user["username"])
     log(user, request, "افزودن دستگاه", name, f"آدرس: {host or 'برون‌خط'}")
@@ -457,41 +574,55 @@ async def api_device_create(request: Request) -> dict[str, Any]:
 @app.put("/api/devices/{device_id}")
 async def api_device_update(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "operator", csrf=True)
-    row = get_device(device_id)
+    row = get_device(device_id, allow_unknown_platform=True)
     data = await body_json(request)
+    if platforms.vendor_for_device_type(row.get("device_type")) == "unknown":
+        replacement_type = data.get("device_type")
+        if not isinstance(replacement_type, str) or replacement_type not in platforms.PLATFORMS:
+            raise HTTPException(
+                status_code=400,
+                detail="نوع دستگاه فعلی ناشناخته است؛ برای اصلاح آن، device_type معتبر ارسال کنید.")
     host = str(data.get("host", row["host"]) or "").strip()
     if host:
         host = V.ipv4(host, "آدرس دستگاه") if host[0].isdigit() else V.domain(host, "آدرس دستگاه")
+    device_type = V.choice(data.get("device_type", row["device_type"]), "نوع دستگاه",
+                            list(platforms.PLATFORMS), row["device_type"])
     password = data.get("password")
     secret = data.get("secret")
     db.execute(
         "UPDATE devices SET name=?, host=?, port=?, username=?, device_type=?, "
-        "site=?, tags=?, notes=?, updated_at=?"
-        + (", password_enc=?" if password is not None else "")
-        + (", secret_enc=?" if secret is not None else "")
-        + " WHERE id=?",
-        tuple(filter(lambda x: x is not None, [
-            V.safe_text(data.get("name", row["name"]), "نام دستگاه", 64, allow_empty=False),
-            host,
-            V.integer(data.get("port", row["port"]), "پورت SSH", 1, 65535, 22),
-            V.safe_text(data.get("username", row["username"]), "نام کاربری دستگاه", 64),
-            V.choice(data.get("device_type", row["device_type"]), "نوع دستگاه",
-                     ["cisco_ios", "cisco_xe", "cisco_nxos", "cisco_s300"], "cisco_ios"),
-            V.safe_text(data.get("site", row["site"]), "سایت", 64),
-            V.safe_text(data.get("tags", row["tags"]), "برچسب‌ها", 120),
-            V.safe_text(data.get("notes", row["notes"]), "یادداشت", 500),
-            db.now(),
-            encrypt(str(password)) if password is not None else None,
-            encrypt(str(secret)) if secret is not None else None,
-            device_id])))
-    log(user, request, "ویرایش دستگاه", row["name"])
+        "site=?, tags=?, notes=?, updated_at=?, "
+        "password_enc=COALESCE(?, password_enc), secret_enc=COALESCE(?, secret_enc) "
+        "WHERE id=?",
+        (V.safe_text(data.get("name", row["name"]), "نام دستگاه", 64, allow_empty=False),
+         host,
+         V.integer(data.get("port", row["port"]), "پورت SSH", 1, 65535, 22),
+         V.safe_text(data.get("username", row["username"]), "نام کاربری دستگاه", 64),
+         device_type,
+         V.safe_text(data.get("site", row["site"]), "سایت", 64),
+         V.safe_text(data.get("tags", row["tags"]), "برچسب‌ها", 120),
+         V.safe_text(data.get("notes", row["notes"]), "یادداشت", 500),
+         db.now(),
+         encrypt(str(password)) if password is not None else None,
+         encrypt(str(secret)) if secret is not None else None,
+         device_id))
+    if device_type != row.get("device_type"):
+        intent = load_intent(device_id)
+        intent["meta"]["platform"] = platforms.get_platform(device_type).intent_platform
+        save_intent(device_id, intent, user["username"])
+        if platforms.vendor_for_device_type(device_type) != platforms.vendor_for_device_type(
+                row.get("device_type")):
+            # Do not carry an old Cisco score over to a different vendor.
+            db.execute("UPDATE devices SET risk_score=-1 WHERE id=?", (device_id,))
+    log(user, request, "ویرایش دستگاه", row["name"],
+        f"نوع دستگاه: {row.get('device_type')} → {device_type}")
     return {"ok": True}
 
 
 @app.delete("/api/devices/{device_id}")
 def api_device_delete(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "admin", csrf=True)
-    row = get_device(device_id)
+    row = get_device(device_id, allow_unknown_platform=True)
     db.execute("DELETE FROM devices WHERE id=?", (device_id,))
     log(user, request, "حذف دستگاه", row["name"], severity="warning")
     return {"ok": True}
@@ -518,16 +649,21 @@ def api_device_pull(device_id: int, request: Request) -> dict[str, Any]:
     with dev.SwitchSession(row, *device_credentials(row)) as sess:
         raw = sess.running_config()
         facts_hw = sess.facts()
+    validate_import_vendor(raw, row)
     snap_id, parsed = store_snapshot(device_id, raw, "ssh", user["username"],
                                      "بازخوانی از دستگاه")
+    parsed["intent"]["meta"]["platform"] = platforms.get_platform(
+        row.get("device_type")).intent_platform
     save_intent(device_id, parsed["intent"], user["username"])
     scan_id, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
     db.execute("UPDATE devices SET last_status='online', model=?, ios_version=?, "
                "serial=? WHERE id=?",
                (facts_hw.get("model", ""), facts_hw.get("version", ""),
                 facts_hw.get("serial", ""), device_id))
+    scan_note = (f"امتیاز امنیتی: {scan['score']}" if scan.get("supported", True)
+                 else "امتیاز امنیتی ثبت نشد؛ قواعد Cisco برای Huawei VRP معتبر نیستند")
     log(user, request, "بازخوانی پیکربندی از دستگاه", row["name"],
-        f"{len(raw.splitlines())} خط دریافت شد؛ امتیاز امنیتی: {scan['score']}")
+        f"{len(raw.splitlines())} خط دریافت شد؛ {scan_note}")
     return {"ok": True, "snapshot_id": snap_id, "scan_id": scan_id,
             "lines": len(raw.splitlines()), "scan": scan,
             "intent": parsed["intent"], "facts": parsed["facts"]}
@@ -544,8 +680,11 @@ async def api_device_import(device_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="متن پیکربندی خالی یا بسیار کوتاه است.")
     if len(raw) > 4_000_000:
         raise HTTPException(status_code=413, detail="حجم پیکربندی بیش از حد مجاز است.")
+    validate_import_vendor(raw, row)
     snap_id, parsed = store_snapshot(device_id, raw, "paste", user["username"],
                                      V.safe_text(data.get("label"), "برچسب", 80) or "بارگذاری دستی")
+    parsed["intent"]["meta"]["platform"] = platforms.get_platform(
+        row.get("device_type")).intent_platform
     save_intent(device_id, parsed["intent"], user["username"])
     _, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
     log(user, request, "بارگذاری پیکربندی", row["name"], f"{len(raw.splitlines())} خط")
@@ -560,8 +699,11 @@ async def api_device_upload(device_id: int, request: Request, file: UploadFile) 
     content = (await file.read(4_000_000)).decode("utf-8", errors="replace")
     if len(content.strip()) < 20:
         raise HTTPException(status_code=400, detail="فایل خالی یا نامعتبر است.")
+    validate_import_vendor(content, row)
     snap_id, parsed = store_snapshot(device_id, content, "upload", user["username"],
                                      (file.filename or "upload")[:80])
+    parsed["intent"]["meta"]["platform"] = platforms.get_platform(
+        row.get("device_type")).intent_platform
     save_intent(device_id, parsed["intent"], user["username"])
     _, scan = record_scan(device_id, snap_id, parsed["facts"], user["username"])
     log(user, request, "بارگذاری فایل پیکربندی", row["name"], file.filename or "")
@@ -573,32 +715,46 @@ def api_device_live(device_id: int, request: Request) -> dict[str, Any]:
     """دریافت وضعیت زنده پورت‌ها، VLANها و همسایه‌ها."""
     guard(request, "viewer")
     row = get_device(device_id)
+    is_huawei = platforms.is_huawei(row.get("device_type"))
     with dev.SwitchSession(row, *device_credentials(row)) as sess:
         status = sess.interface_status()
         vlans = sess.vlan_brief()
         macs = sess.mac_table()
-        try:
-            psec = sess.port_security_status()
-        except dev.DeviceError:
-            psec = ""
+        if is_huawei:
+            # The Cisco parsers for port-security and interface counters have no
+            # VRP fixture; omit these commands rather than show false zeroes.
+            psec = errors = ""
+        else:
+            try:
+                psec = sess.port_security_status()
+            except dev.DeviceError:
+                psec = ""
         try:
             cdp = sess.cdp_neighbors()
         except dev.DeviceError:
             cdp = ""
-        try:
-            errors = sess.interface_counters()
-        except dev.DeviceError:
-            errors = ""
+        if not is_huawei:
+            try:
+                errors = sess.interface_counters()
+            except dev.DeviceError:
+                errors = ""
     db.execute("UPDATE devices SET last_status='online', last_sync=? WHERE id=?",
                (db.now(), device_id))
-    return {
+    result = {
         "ports": parser.parse_interface_status(status),
         "vlans": dev.parse_vlan_brief(vlans),
         "macs": parser.parse_mac_table(macs)[:800],
         "port_security": dev.parse_port_security_table(psec),
         "neighbors": dev.parse_cdp_neighbors(cdp),
         "errors": dev.parse_interface_errors(errors),
+        "unsupported_operations": (["port_security", "interface_counters"]
+                                   if is_huawei else []),
     }
+    if is_huawei:
+        result["warnings"] = [
+            ("وضعیت زنده Huawei محدود به interface brief، VLAN، MAC و LLDP است؛ "
+             "Port-Security و شمارنده‌های خطای IOS جمع‌آوری نمی‌شوند.")]
+    return result
 
 
 # ================================================================ مدل نیت
@@ -622,8 +778,10 @@ async def api_intent_put(device_id: int, request: Request) -> dict[str, Any]:
     if not isinstance(patch, dict):
         raise HTTPException(status_code=400, detail="بخش patch باید یک شیء باشد.")
     intent = deep_merge(load_intent(device_id), patch)
+    intent["meta"]["platform"] = platforms.get_platform(
+        row.get("device_type")).intent_platform
     # اعتبارسنجی زودهنگام: تولید آزمایشی بدون ذخیره خروجی
-    result = generator.generate(intent)
+    result = generate_for_device(row, intent)
     if result["errors"]:
         first = result["errors"][0]
         raise HTTPException(status_code=400,
@@ -656,6 +814,7 @@ def api_intent_reset(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "operator", csrf=True)
     row = get_device(device_id)
     intent = new_intent()
+    intent["meta"]["platform"] = platforms.get_platform(row.get("device_type")).intent_platform
     intent["system"]["hostname"] = _safe_hostname(row["name"])
     save_intent(device_id, intent, user["username"])
     log(user, request, "بازنشانی پیکربندی به پیش‌فرض", row["name"], severity="warning")
@@ -686,7 +845,7 @@ async def api_ports_bulk(device_id: int, request: Request) -> dict[str, Any]:
             port[key] = value
         existing[name] = port
     intent["interfaces"]["list"] = list(existing.values())
-    result = generator.generate(intent, ["interfaces"])
+    result = generate_for_device(row, intent, ["interfaces"])
     if result["errors"]:
         first = result["errors"][0]
         raise HTTPException(status_code=400, detail=f"{first['field']}: {first['message']}")
@@ -699,7 +858,11 @@ async def api_ports_bulk(device_id: int, request: Request) -> dict[str, Any]:
 async def api_ports_generate(device_id: int, request: Request) -> dict[str, Any]:
     """ساخت خودکار فهرست پورت‌ها بر اساس تعداد عضو استک و پورت."""
     user = guard(request, "operator", csrf=True)
-    get_device(device_id)
+    row = get_device(device_id)
+    if platforms.is_huawei(row.get("device_type")):
+        raise HTTPException(status_code=501,
+                            detail="تولید خودکار پورت به شماره‌گذاری مدل Cisco متکی است؛ "
+                                   "برای Huawei S5735/S5736 نام دقیق پورت‌ها را دستی ثبت کنید.")
     data = await body_json(request)
     members = V.integer(data.get("members", 1), "تعداد عضو استک", 1, 9, 1)
     per_member = V.integer(data.get("ports_per_member", 24), "تعداد پورت", 1, 56, 24)
@@ -744,7 +907,7 @@ async def api_ports_generate(device_id: int, request: Request) -> dict[str, Any]
 @app.post("/api/devices/{device_id}/generate")
 async def api_generate(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, csrf=True)
-    get_device(device_id)
+    row = get_device(device_id)
     data = await body_json(request)
     sections = data.get("sections") or None
     if sections is not None and not isinstance(sections, list):
@@ -752,14 +915,23 @@ async def api_generate(device_id: int, request: Request) -> dict[str, Any]:
     intent = load_intent(device_id)
     if isinstance(data.get("intent"), dict):
         intent = normalize(deep_merge(intent, data["intent"]))
-    result = generator.generate(intent_for_role(intent, user), sections)
+    result = generate_for_device(row, intent_for_role(intent, user), sections)
+    result.setdefault("target_vendor", platforms.vendor_for_device_type(row.get("device_type")))
+    result["delta_is_preview_only"] = platforms.is_huawei(row.get("device_type"))
     snap = latest_snapshot(device_id)
-    if snap:
+    if snap and snapshot_vendor(snap, row) == platforms.vendor_for_device_type(row.get("device_type")):
         result["diff"] = generator.diff_configs(snap["raw_config"], result["config"])
-        result["delta"] = generator.delta_commands(snap["raw_config"], result["config"])
+        result["delta"] = (result["commands"] if platforms.is_huawei(row.get("device_type"))
+                           else generator.delta_commands(snap["raw_config"], result["config"]))
+        if platforms.is_huawei(row.get("device_type")):
+            result["warnings"].append(
+                "در حالت Huawei، delta خودکار محاسبه/اعمال نمی‌شود؛ فهرست بالا فقط subset تولیدشده است.")
     else:
         result["diff"] = []
         result["delta"] = result["commands"]
+        if snap:
+            result["warnings"].append(
+                "فروشندهٔ snapshot با دستگاه فعلی هم‌خوان نیست یا قابل تشخیص نیست؛ diff پنهان شد.")
     return result
 
 
@@ -768,6 +940,10 @@ async def api_apply(device_id: int, request: Request) -> dict[str, Any]:
     """اعمال پیکربندی روی دستگاه (نیازمند تأیید صریح)."""
     user = guard(request, "operator", csrf=True)
     row = get_device(device_id)
+    if platforms.is_huawei(row.get("device_type")):
+        raise HTTPException(status_code=501,
+                            detail="اعمال پیکربندی Huawei هنوز غیرفعال است؛ نسخه دقیق VRP و "
+                                   "سخت‌افزار S5735/S5736 باید در محیط آزمایشگاهی تأیید شود.")
     data = await body_json(request)
     if data.get("confirm") is not True:
         raise HTTPException(status_code=400, detail="برای اعمال، تأیید صریح لازم است.")
@@ -786,6 +962,11 @@ async def api_apply(device_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"{first['field']}: {first['message']}")
 
     snap = latest_snapshot(device_id)
+    if mode == "delta" and snap and snapshot_vendor(snap, row) != "cisco":
+        raise HTTPException(
+            status_code=400,
+            detail="نسخهٔ مبنا Cisco نیست یا فروشنده‌اش نامشخص است؛ پیش از اعمال تفاضلی، "
+                   "پیکربندی Cisco را بازخوانی و تأیید کنید.")
     commands = (generator.delta_commands(snap["raw_config"], result["config"])
                 if (mode == "delta" and snap) else result["commands"])
     if not commands:
@@ -799,6 +980,7 @@ async def api_apply(device_id: int, request: Request) -> dict[str, Any]:
     password, secret = device_credentials(row)
     with dev.SwitchSession(row, password, secret) as sess:
         before = sess.running_config()
+        validate_import_vendor(before, row)
         store_snapshot(device_id, before, "pre-apply", user["username"], "قبل از اعمال")
         outcome = sess.apply(commands, save=save, safety_reload_minutes=safety)
         after = sess.running_config()
@@ -826,18 +1008,32 @@ async def api_dry_run(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "viewer", csrf=True)
     row = get_device(device_id)
     data = await body_json(request)
+    sections = data.get("sections") or None
+    if sections is not None and not isinstance(sections, list):
+        raise HTTPException(status_code=400, detail="فهرست بخش‌ها نامعتبر است.")
     intent = load_intent(device_id)
-    result = generator.generate(intent_for_role(intent, user), data.get("sections") or None)
+    result = generate_for_device(row, intent_for_role(intent, user), sections)
     snap = latest_snapshot(device_id)
-    commands = (generator.delta_commands(snap["raw_config"], result["config"])
-                if snap else result["commands"])
+    same_vendor = bool(snap and snapshot_vendor(snap, row) ==
+                       platforms.vendor_for_device_type(row.get("device_type")))
+    commands = (result["commands"] if platforms.is_huawei(row.get("device_type"))
+                else generator.delta_commands(snap["raw_config"], result["config"])
+                if same_vendor else result["commands"])
+    if snap and not same_vendor:
+        result["warnings"].append(
+            "فروشندهٔ snapshot با دستگاه فعلی هم‌خوان نیست یا قابل تشخیص نیست؛ "
+            "پیش‌نمایش از intent کامل ساخته شد و diff ساخته نشد.")
     db.execute("INSERT INTO changes(device_id, commands, output, mode, status, "
                "created_at, created_by) VALUES(?,?,?,?,?,?,?)",
                (device_id, "\n".join(commands), "", "dry-run", "ok",
                 db.now(), user["username"]))
     log(user, request, "شبیه‌سازی اعمال", row["name"], f"{len(commands)} دستور")
     return {"ok": True, "commands": commands, "warnings": result["warnings"],
-            "errors": result["errors"], "config": result["config"]}
+            "errors": result["errors"], "config": result["config"],
+            "target_vendor": result.get("target_vendor",
+                                         platforms.vendor_for_device_type(row.get("device_type"))),
+            "target_version": result.get("target_version", ""),
+            "safe_to_apply": result.get("safe_to_apply", True)}
 
 
 # ================================================= پشتیبان‌گیری و بازگردانی
@@ -847,11 +1043,28 @@ def api_snapshots(device_id: int, request: Request) -> dict[str, Any]:
     get_device(device_id)
     rows = db.query(
         "SELECT id, label, source, kind, pinned, note, checksum, created_at, "
-        "created_by, COALESCE(NULLIF(byte_size,0), length(raw_config)) AS size "
+        "created_by, parsed, substr(raw_config,1,65536) AS raw_sample, "
+        "COALESCE(NULLIF(byte_size,0), length(raw_config)) AS size "
         "FROM snapshots WHERE device_id=? ORDER BY created_at DESC, id DESC LIMIT 200",
         (device_id,))
     items = db.rows_to_list(rows)
     for item in items:
+        try:
+            parsed = json.loads(item.pop("parsed") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            parsed = {}
+        facts = parsed.get("facts") if isinstance(parsed, dict) else {}
+        detected = platforms.detect_vendor(item.pop("raw_sample", "") or "")
+        fact_vendor = (facts or {}).get("vendor") if isinstance(facts, dict) else ""
+        if detected == "mixed" or fact_vendor == "mixed":
+            vendor = "unknown"
+        elif detected in ("cisco", "huawei"):
+            vendor = detected if fact_vendor in ("", "unknown", detected) else "unknown"
+        elif fact_vendor in ("cisco", "huawei"):
+            vendor = fact_vendor
+        else:
+            vendor = "unknown"
+        item["source_vendor"] = vendor if vendor in ("cisco", "huawei") else "unknown"
         item["source_fa"] = backup.SOURCE_FA.get(item["source"], item["source"])
         item["kind_fa"] = backup.KIND_FA.get(item["kind"], item["kind"])
         item["checksum_short"] = (item.get("checksum") or "")[:12]
@@ -914,12 +1127,52 @@ def api_snapshot(snapshot_id: int, request: Request) -> dict[str, Any]:
     return out
 
 
+@app.post("/api/snapshots/{snapshot_id}/convert")
+async def api_snapshot_convert(snapshot_id: int, request: Request) -> dict[str, Any]:
+    """پیش‌نمایش تبدیل snapshot بین Cisco و Huawei؛ هرگز خودکار اعمال نمی‌شود."""
+    user = guard(request, "operator", csrf=True)
+    snapshot = get_snapshot(snapshot_id)
+    integrity = backup.verify(snapshot)
+    if not integrity["ok"]:
+        raise HTTPException(status_code=400, detail=integrity["message"])
+    source_device = get_device(snapshot["device_id"])
+    data = await body_json(request)
+    target_type = V.choice(data.get("target_device_type"), "پلتفرم مقصد",
+                           sorted(conversion.SUPPORTED_TARGETS))
+    interface_map = data.get("interface_map") or {}
+    if not isinstance(interface_map, dict):
+        raise HTTPException(status_code=400,
+                            detail="interface_map باید یک شیء JSON از نام مبدأ به مقصد باشد.")
+    target_version = V.safe_text(data.get("target_version"), "نسخه مقصد", 80)
+    result = conversion.convert_config(snapshot["raw_config"], target_type,
+                                       interface_map, target_version)
+    result.update({
+        "snapshot_id": snapshot_id,
+        "snapshot_checksum": snapshot.get("checksum", ""),
+        "source_device": source_device["name"],
+        "source_device_type": source_device.get("device_type", "cisco_ios"),
+        "source_model": source_device.get("model", ""),
+        "source_version": source_device.get("ios_version", ""),
+        "integrity": integrity,
+    })
+    log(user, request, "پیش‌نمایش تبدیل پیکربندی", source_device["name"],
+        f"snapshot #{snapshot_id} → {target_type} · {result.get('loss_count', 0)} مورد خارج از subset")
+    return result
+
+
 @app.post("/api/snapshots/{snapshot_id}/load")
 def api_snapshot_load(snapshot_id: int, request: Request) -> dict[str, Any]:
     """بارگذاری یک نسخه قدیمی در ویزارد برای ویرایش مجدد."""
     user = guard(request, "operator", csrf=True)
     row = get_snapshot(snapshot_id)
+    device = get_device(row["device_id"])
+    if snapshot_vendor(row, device) != platforms.vendor_for_device_type(device.get("device_type")):
+        raise HTTPException(status_code=400,
+                            detail="این نسخه از فروشنده دیگری است؛ برای تبدیل بین‌فروشنده‌ای "
+                                   "از پیش‌نمایش تبدیل استفاده کنید.")
     parsed = parser.parse_config(row["raw_config"])
+    parsed["intent"]["meta"]["platform"] = platforms.get_platform(
+        device.get("device_type")).intent_platform
     save_intent(row["device_id"], parsed["intent"], user["username"])
     log(user, request, "بارگذاری نسخه در ویزارد", str(row["device_id"]),
         f"نسخه #{snapshot_id}")
@@ -931,9 +1184,20 @@ def api_restore_preview(snapshot_id: int, request: Request) -> dict[str, Any]:
     """پیش‌نمایش بازگردانی: چه دستورهایی ارسال می‌شود و چه ریسکی دارد."""
     guard(request, csrf=True)
     row = get_snapshot(snapshot_id)
+    device = get_device(row["device_id"])
+    if snapshot_vendor(row, device) != platforms.vendor_for_device_type(device.get("device_type")):
+        raise HTTPException(status_code=400,
+                            detail="بازگردانی خام بین Cisco و Huawei مسدود است؛ ابتدا "
+                                   "پیش‌نمایش تبدیل و خروجی مقصد را بازبینی کنید.")
     preview = backup.restore_preview(row["raw_config"])
     current = latest_snapshot(row["device_id"])
     preview["integrity"] = backup.verify(row)
+    preview["can_restore"] = (
+        not platforms.is_huawei(device.get("device_type")) and preview["integrity"]["ok"])
+    if platforms.is_huawei(device.get("device_type")):
+        preview["warnings"].append(
+            "Huawei VRP: بازگردانی خام تا تأیید نسخه، روش rollback و سخت‌افزار هدف "
+            "غیرفعال است؛ این صفحه فقط پیش‌نمایش می‌دهد.")
     preview["diff"] = (generator.diff_configs(current["raw_config"], row["raw_config"])
                        if current and current["id"] != snapshot_id else [])
     preview["commands"] = preview["commands"][:2000]
@@ -946,6 +1210,14 @@ async def api_restore(snapshot_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "operator", csrf=True)
     row = get_snapshot(snapshot_id)
     device = get_device(row["device_id"])
+    if snapshot_vendor(row, device) != platforms.vendor_for_device_type(device.get("device_type")):
+        raise HTTPException(status_code=400,
+                            detail="بازگردانی خام بین Cisco و Huawei مسدود است؛ از مسیر "
+                                   "پیش‌نمایش تبدیل استفاده کنید.")
+    if platforms.is_huawei(device.get("device_type")):
+        raise HTTPException(status_code=501,
+                            detail="بازگردانی خام Huawei تا تأیید نسخه VRP و مسیر rollback "
+                                   "روی سخت‌افزار هدف غیرفعال است.")
     data = await body_json(request)
 
     if data.get("confirm") is not True:
@@ -1106,7 +1378,7 @@ async def api_snapshot_compare(device_id: int, request: Request) -> dict[str, An
 @app.post("/api/devices/{device_id}/diff")
 async def api_diff(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, csrf=True)
-    get_device(device_id)
+    row = get_device(device_id)
     data = await body_json(request)
 
     def _as_id(value: Any) -> int | None:
@@ -1126,7 +1398,7 @@ async def api_diff(device_id: int, request: Request) -> dict[str, Any]:
                                  (right_id,))
         right = right_row["raw_config"] if right_row else ""
     else:
-        right = generator.generate(intent_for_role(load_intent(device_id), user))["config"]
+        right = generate_for_device(row, intent_for_role(load_intent(device_id), user))["config"]
     return {"diff": generator.diff_configs(left["raw_config"] if left else "", right)}
 
 
@@ -1135,6 +1407,10 @@ async def api_diff(device_id: int, request: Request) -> dict[str, Any]:
 async def api_scan(device_id: int, request: Request) -> dict[str, Any]:
     user = guard(request, "viewer", csrf=True)
     row = get_device(device_id)
+    if platforms.is_huawei(row.get("device_type")):
+        raise HTTPException(
+            status_code=501,
+            detail="اسکن امنیتی Huawei در دسترس نیست؛ قواعد فعلی CIS فقط برای Cisco IOS هستند.")
     data = await body_json(request)
     source = V.choice(data.get("source", "latest"), "منبع اسکن",
                       ["latest", "live", "intent"], "latest")
@@ -1142,9 +1418,10 @@ async def api_scan(device_id: int, request: Request) -> dict[str, Any]:
     if source == "live":
         with dev.SwitchSession(row, *device_credentials(row)) as sess:
             raw = sess.running_config()
+        validate_import_vendor(raw, row)
         snap_id, parsed = store_snapshot(device_id, raw, "ssh", user["username"], "اسکن زنده")
     elif source == "intent":
-        config = generator.generate(load_intent(device_id))["config"]
+        config = generate_for_device(row, load_intent(device_id))["config"]
         parsed = parser.parse_config(config)
         snap_id = None
     else:
@@ -1152,6 +1429,7 @@ async def api_scan(device_id: int, request: Request) -> dict[str, Any]:
         if not snap:
             raise HTTPException(status_code=400,
                                 detail="هیچ نسخه‌ای از پیکربندی موجود نیست؛ ابتدا بازخوانی کنید.")
+        validate_import_vendor(snap["raw_config"], row)
         parsed = parser.parse_config(snap["raw_config"])
         snap_id = snap["id"]
 
@@ -1164,12 +1442,18 @@ async def api_scan(device_id: int, request: Request) -> dict[str, Any]:
 @app.get("/api/devices/{device_id}/scans")
 def api_scans(device_id: int, request: Request) -> dict[str, Any]:
     guard(request)
-    get_device(device_id)
-    rows = db.query("SELECT id, score, grade, counts, created_at, created_by FROM scans "
+    device = get_device(device_id)
+    if platforms.is_huawei(device.get("device_type")):
+        return {"items": [], "supported": False,
+                "message": "قواعد اسکن موجود برای Huawei VRP معتبر نیستند؛ هیچ رتبه‌ای نمایش داده نمی‌شود."}
+    rows = db.query("SELECT id, snapshot_id, score, grade, counts, created_at, created_by FROM scans "
                     "WHERE device_id=? ORDER BY created_at DESC LIMIT 60", (device_id,))
     items = []
     for r in rows:
+        if not scan_is_cisco(r, device):
+            continue
         item = dict(r)
+        item.pop("snapshot_id", None)
         try:
             item["counts"] = json.loads(item["counts"])
         except json.JSONDecodeError:
@@ -1184,6 +1468,10 @@ def api_scan_detail(scan_id: int, request: Request) -> dict[str, Any]:
     row = db.query_one("SELECT * FROM scans WHERE id=?", (scan_id,))
     if not row:
         raise HTTPException(status_code=404, detail="اسکن یافت نشد.")
+    device = get_device(row["device_id"])
+    if not scan_is_cisco(row, device):
+        raise HTTPException(status_code=409,
+                            detail="این نتیجه اسکن Cisco برای پلتفرم/نسخه مبدأ معتبر نیست.")
     out = dict(row)
     out["findings"] = json.loads(out["findings"])
     out["counts"] = json.loads(out["counts"])
@@ -1196,6 +1484,12 @@ async def api_remediation(scan_id: int, request: Request) -> dict[str, Any]:
     row = db.query_one("SELECT * FROM scans WHERE id=?", (scan_id,))
     if not row:
         raise HTTPException(status_code=404, detail="اسکن یافت نشد.")
+    device = get_device(row["device_id"])
+    if not scan_is_cisco(row, device):
+        status = 501 if platforms.is_huawei(device.get("device_type")) else 409
+        raise HTTPException(status_code=status,
+                            detail="قواعد CIS Cisco برای این دستگاه/پیکربندی معتبر نیستند؛ "
+                                   "اسکریپت اصلاح تولید نمی‌شود.")
     data = await body_json(request)
     only = data.get("rule_ids") if isinstance(data.get("rule_ids"), list) else None
     findings = json.loads(row["findings"])
@@ -1210,6 +1504,10 @@ def api_report(device_id: int, kind: str, request: Request,
     """source=device → آخرین نسخه خوانده‌شده از دستگاه، source=intent → پیکربندی در حال ویرایش."""
     user = guard(request)
     row = get_device(device_id)
+    if platforms.is_huawei(row.get("device_type")) and kind in ("security", "compliance"):
+        raise HTTPException(
+            status_code=501,
+            detail="گزارش CIS امنیتی/انطباق برای Huawei VRP ارائه نمی‌شود؛ قواعد فعلی Ciscoمحورند.")
     intent = intent_for_role(load_intent(device_id), user)
     snap = latest_snapshot(device_id)
     facts = {}
@@ -1221,6 +1519,15 @@ def api_report(device_id: int, kind: str, request: Request,
 
     scan_row = db.query_one("SELECT * FROM scans WHERE device_id=? "
                             "ORDER BY created_at DESC LIMIT 1", (device_id,))
+    if (kind in ("security", "compliance") and source != "intent" and snap
+            and snapshot_vendor(snap, row) != "cisco"):
+        raise HTTPException(status_code=409,
+                            detail="snapshot اخیر Cisco نیست یا فروشنده‌اش نامشخص است؛ "
+                                   "گزارش CIS ساخته نمی‌شود.")
+    if (kind in ("security", "compliance") and scan_row
+            and not scan_is_cisco(scan_row, row)):
+        raise HTTPException(status_code=409,
+                            detail="نتیجه اسکن اخیر به snapshot Cisco معتبر تعلق ندارد.")
     scan = {}
     if scan_row:
         scan = {"score": scan_row["score"], "grade": scan_row["grade"],
@@ -1311,8 +1618,8 @@ def api_report(device_id: int, kind: str, request: Request,
 @app.get("/api/devices/{device_id}/export")
 def api_export_config(device_id: int, request: Request):
     user = guard(request)
-    get_device(device_id)
-    config = generator.generate(intent_for_role(load_intent(device_id), user))["config"]
+    row = get_device(device_id)
+    config = generate_for_device(row, intent_for_role(load_intent(device_id), user))["config"]
     return PlainTextResponse(
         config, media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="switch-{device_id}.cfg"'})
@@ -1323,35 +1630,88 @@ def api_export_config(device_id: int, request: Request):
 def api_dashboard(request: Request) -> dict[str, Any]:
     guard(request)
     devices = db.rows_to_list(db.query("SELECT * FROM devices"))
-    scored = [d for d in devices if (d.get("risk_score") or -1) >= 0]
-    avg = round(sum(d["risk_score"] for d in scored) / len(scored)) if scored else 0
+    latest_snapshots = {
+        row["device_id"]: row for row in db.rows_to_list(db.query(
+            "SELECT s.device_id, s.id AS snapshot_id, "
+            "substr(s.raw_config,1,65536) AS raw_config, s.parsed "
+            "FROM snapshots s JOIN ("
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY "
+            "CASE WHEN kind='running' THEN 0 ELSE 1 END, created_at DESC, id DESC) AS rn "
+            "FROM snapshots) latest ON latest.id=s.id WHERE latest.rn=1"))
+    }
+    latest_scans = {
+        row["device_id"]: row for row in db.rows_to_list(db.query(
+            "SELECT s.device_id, s.snapshot_id, s.counts, "
+            "substr(p.raw_config,1,65536) AS raw_config, p.parsed "
+            "FROM scans s JOIN ("
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY device_id "
+            "ORDER BY created_at DESC, id DESC) AS rn FROM scans) latest "
+            "ON latest.id=s.id LEFT JOIN snapshots p ON p.id=s.snapshot_id "
+            "WHERE latest.rn=1"))
+    }
+    snapshot_vendor_cache: dict[int, str] = {}
+
+    def cached_snapshot_vendor(snapshot_id: int, snapshot: dict[str, Any],
+                              device: dict[str, Any]) -> str:
+        if snapshot_id not in snapshot_vendor_cache:
+            snapshot_vendor_cache[snapshot_id] = snapshot_vendor(snapshot, device)
+        return snapshot_vendor_cache[snapshot_id]
+
+    vlan_rows_by_device: dict[int, list[dict[str, Any]]] = {}
+    for row in db.query("SELECT device_id, payload FROM intents"):
+        try:
+            payload = json.loads(row["payload"])
+        except json.JSONDecodeError:
+            continue
+        vlan_section = payload.get("vlans", {}) if isinstance(payload, dict) else {}
+        vlan_rows = vlan_section.get("list", []) if isinstance(vlan_section, dict) else []
+        vlan_rows_by_device[row["device_id"]] = (
+            vlan_rows if isinstance(vlan_rows, list) else [])
+    link_map: dict[int, dict[str, int]] = {
+        row["device_id"]: {"total": row["total"] or 0, "up": row["up"] or 0}
+        for row in db.query(
+            "SELECT device_id, COUNT(*) AS total, SUM(state='up') AS up "
+            "FROM link_state GROUP BY device_id")
+    }
+
+    scored = []
+    for device in devices:
+        if (not platforms.is_cisco(device.get("device_type"))
+                or device.get("risk_score") is None or device["risk_score"] < 0):
+            continue
+        latest = latest_snapshots.get(device["id"])
+        if (latest and cached_snapshot_vendor(
+                latest["snapshot_id"], latest, device) != "cisco"):
+            continue
+        scored.append(device)
+    avg = round(sum(d["risk_score"] for d in scored) / len(scored)) if scored else None
 
     severity_totals = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
-    for d in devices:
-        row = db.query_one("SELECT counts FROM scans WHERE device_id=? "
-                           "ORDER BY created_at DESC LIMIT 1", (d["id"],))
-        if row:
-            try:
-                for k, v in json.loads(row["counts"]).items():
-                    severity_totals[k] = severity_totals.get(k, 0) + v
-            except json.JSONDecodeError:
-                pass
+    for device in devices:
+        if not platforms.is_cisco(device.get("device_type")):
+            continue
+        scan = latest_scans.get(device["id"])
+        if not scan:
+            continue
+        if scan["snapshot_id"]:
+            source = {"raw_config": scan["raw_config"] or "", "parsed": scan["parsed"] or "{}"}
+            if cached_snapshot_vendor(scan["snapshot_id"], source, device) != "cisco":
+                continue
+        try:
+            for key, value in json.loads(scan["counts"]).items():
+                severity_totals[key] = severity_totals.get(key, 0) + value
+        except json.JSONDecodeError:
+            pass
 
-    # VLANهای هر دستگاه از روی مدل نیت
+    # VLANهای هر دستگاه از روی مدل نیت؛ payload کامل برای این نما لازم نیست.
     vlan_map: dict[int, list[dict[str, Any]]] = {}
-    link_map: dict[int, dict[str, int]] = {}
-    for d in devices:
-        intent = load_intent(d["id"])
-        vlan_map[d["id"]] = [
-            {"id": v.get("id"), "name": v.get("name", ""), "type": v.get("type", "data")}
-            for v in (intent.get("vlans", {}).get("list") or [])
-            if v.get("id")
+    for device in devices:
+        vlan_map[device["id"]] = [
+            {"id": vlan.get("id"), "name": vlan.get("name", ""),
+             "type": vlan.get("type", "data")}
+            for vlan in vlan_rows_by_device.get(device["id"], [])
+            if isinstance(vlan, dict) and vlan.get("id")
         ]
-        row = db.query_one(
-            "SELECT COUNT(*) AS total, SUM(state='up') AS up FROM link_state "
-            "WHERE device_id=?", (d["id"],))
-        link_map[d["id"]] = {"total": (row["total"] if row else 0) or 0,
-                             "up": (row["up"] if row else 0) or 0}
 
     recent_changes = db.rows_to_list(db.query(
         "SELECT c.id, c.mode, c.status, c.created_at, c.created_by, d.name AS device "
@@ -1359,8 +1719,36 @@ def api_dashboard(request: Request) -> dict[str, Any]:
         "ORDER BY c.created_at DESC LIMIT 12"))
     recent_audit = db.rows_to_list(db.query(
         "SELECT * FROM audit_log ORDER BY ts DESC LIMIT 15"))
-    trend = db.rows_to_list(db.query(
-        "SELECT created_at, score FROM scans ORDER BY created_at DESC LIMIT 30"))
+    # Only explicit Cisco registry entries are eligible; Huawei/unknown rows
+    # must never leak legacy Cisco scores into the dashboard trend.
+    trend: list[dict[str, Any]] = []
+    trend_cursor: tuple[int, int] | None = None
+    while len(trend) < 30:
+        cursor_time = trend_cursor[0] if trend_cursor else None
+        cursor_id = trend_cursor[1] if trend_cursor else None
+        trend_rows = db.rows_to_list(db.query(
+            "SELECT s.created_at, s.score, s.snapshot_id, s.id, "
+            "substr(p.raw_config,1,65536) AS raw_config, p.parsed "
+            "FROM scans s JOIN devices d ON d.id=s.device_id "
+            "LEFT JOIN snapshots p ON p.id=s.snapshot_id "
+            "WHERE d.device_type IN ('cisco_ios','cisco_xe','cisco_nxos','cisco_s300') "
+            "AND (? IS NULL OR s.created_at < ? "
+            "OR (s.created_at = ? AND s.id < ?)) "
+            "ORDER BY s.created_at DESC, s.id DESC LIMIT 30",
+            (cursor_time, cursor_time, cursor_time, cursor_id)))
+        if not trend_rows:
+            break
+        for scan in trend_rows:
+            if scan["snapshot_id"] and cached_snapshot_vendor(
+                    scan["snapshot_id"],
+                    {"raw_config": scan["raw_config"] or "", "parsed": scan["parsed"] or "{}"},
+                    {"device_type": "cisco_ios"}) != "cisco":
+                continue
+            trend.append({"created_at": scan["created_at"], "score": scan["score"]})
+            if len(trend) == 30:
+                break
+        last = trend_rows[-1]
+        trend_cursor = (last["created_at"], last["id"])
 
     enriched = []
     for d in devices:
@@ -1983,7 +2371,9 @@ def api_history_revert(entry_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="رکورد تاریخچه یافت نشد.")
     device = get_device(entry["device_id"])
     intent = normalize(entry["payload"])
-    result = generator.generate(intent)
+    intent["meta"]["platform"] = platforms.get_platform(
+        device.get("device_type")).intent_platform
+    result = generate_for_device(device, intent)
     if result["errors"]:
         first = result["errors"][0]
         raise HTTPException(status_code=400,

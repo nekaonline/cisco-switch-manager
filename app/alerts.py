@@ -25,10 +25,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
-from . import db
+from . import db, platforms
 from . import device as dev
 from . import validators as V
 from .cryptobox import decrypt
@@ -44,6 +45,10 @@ CATEGORY_FA = {
 # هشدار «تعداد دستگاه غیرمجاز» مستثنی باشند.
 FANOUT_EXEMPT_ROLES = frozenset({
     "trunk", "uplink", "access-ap", "access-voice", "routed", "unused", "access-switch",
+})
+CISCO_ONLY_ALERT_RULES = frozenset({
+    "low_security_score", "security_score_drop", "new_critical_finding",
+    "port_security_violation",
 })
 
 
@@ -193,7 +198,7 @@ def r_device_unreachable(_params: dict) -> list[Finding]:
                           "type": "int", "min": 0, "max": 100, "default": 60}})
 def r_low_security_score(params: dict) -> list[Finding]:
     threshold = V.integer(params.get("threshold", 60), "آستانه", 0, 100, 60)
-    rows = db.query("SELECT id, name, risk_score FROM devices "
+    rows = db.query("SELECT id, name, device_type, risk_score FROM devices "
                     "WHERE risk_score >= 0 AND risk_score < ?", (threshold,))
     return [
         Finding(
@@ -203,7 +208,7 @@ def r_low_security_score(params: dict) -> list[Finding]:
             device_id=r["id"],
             context={"score": r["risk_score"], "threshold": threshold},
         )
-        for r in rows
+        for r in rows if platforms.is_cisco(r["device_type"])
     ]
 
 
@@ -217,7 +222,9 @@ def r_low_security_score(params: dict) -> list[Finding]:
 def r_security_score_drop(params: dict) -> list[Finding]:
     min_drop = V.integer(params.get("min_drop", 15), "آستانه", 1, 100, 15)
     out: list[Finding] = []
-    for d in db.query("SELECT id, name FROM devices"):
+    for d in db.query("SELECT id, name, device_type FROM devices"):
+        if not platforms.is_cisco(d["device_type"]):
+            continue
         scans = db.query(
             "SELECT id, score FROM scans WHERE device_id=? "
             "ORDER BY created_at DESC, id DESC LIMIT 2", (d["id"],))
@@ -243,7 +250,9 @@ def r_security_score_drop(params: dict) -> list[Finding]:
     "security", "critical", kind="event")
 def r_new_critical_finding(_params: dict) -> list[Finding]:
     out: list[Finding] = []
-    for d in db.query("SELECT id, name FROM devices"):
+    for d in db.query("SELECT id, name, device_type FROM devices"):
+        if not platforms.is_cisco(d["device_type"]):
+            continue
         scans = db.query(
             "SELECT id, findings FROM scans WHERE device_id=? "
             "ORDER BY created_at DESC, id DESC LIMIT 2", (d["id"],))
@@ -373,7 +382,7 @@ def r_backup_stale(params: dict) -> list[Finding]:
 def r_port_security_violation(_params: dict) -> list[Finding]:
     rows = db.query(
         "SELECT ps.device_id, ps.interface, ps.violations, ps.max_mac, ps.current_mac, "
-        "       d.name AS device_name "
+        "       d.name AS device_name, d.device_type "
         "FROM port_security_state ps JOIN devices d ON d.id = ps.device_id "
         "WHERE ps.violations > 0")
     return [
@@ -386,7 +395,7 @@ def r_port_security_violation(_params: dict) -> list[Finding]:
             device_id=r["device_id"],
             context={"interface": r["interface"], "violations": r["violations"]},
         )
-        for r in rows
+        for r in rows if platforms.is_cisco(r["device_type"])
     ]
 
 
@@ -449,6 +458,15 @@ def _auto_disable_port(finding: Finding) -> None:
     device = db.query_one("SELECT * FROM devices WHERE id=?", (finding.device_id,)) \
         if finding.device_id else None
     if not device or not iface:
+        return
+    vendor = platforms.vendor_for_device_type(device["device_type"])
+    if vendor != "cisco":
+        reason = (
+            "غیرفعال‌سازی خودکار برای Huawei VRP تا تأیید فرمان و نسخه سخت‌افزار پشتیبانی نمی‌شود."
+            if vendor == "huawei" else
+            "غیرفعال‌سازی خودکار برای پلتفرم ناشناخته پشتیبانی نمی‌شود.")
+        finding.detail += f" ({reason})"
+        finding.context["auto_disabled"] = False
         return
     if not device["host"] or not device["username"] or not device["password_enc"]:
         finding.detail += " (دستگاه آدرس یا اعتبارنامه ندارد؛ غیرفعال‌سازی خودکار ممکن نشد.)"
@@ -916,19 +934,21 @@ def record_event(key: str, device_id: int | None, fingerprint: str, title: str,
 # ==================================================================== CRUD
 def list_alerts(status: str = "", severity: str = "", device_id: int | None = None,
                 limit: int = 200) -> list[dict[str, Any]]:
-    clauses, params = [], []
-    if status:
-        clauses.append("a.status=?"); params.append(status)
-    if severity:
-        clauses.append("a.severity=?"); params.append(severity)
-    if device_id:
-        clauses.append("a.device_id=?"); params.append(device_id)
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    status_filter = status or None
+    severity_filter = severity or None
+    device_filter = device_id if device_id else None
     rows = db.query(
-        f"SELECT a.*, d.name AS device_name FROM alerts a "
-        f"LEFT JOIN devices d ON d.id = a.device_id {where} "
-        f"ORDER BY a.status='resolved' ASC, a.created_at DESC LIMIT ?",
-        (*params, limit))
+        "SELECT a.*, d.name AS device_name FROM alerts a "
+        "LEFT JOIN devices d ON d.id = a.device_id "
+        "WHERE (? IS NULL OR a.status=?) AND (? IS NULL OR a.severity=?) "
+        "AND (? IS NULL OR a.device_id=?) "
+        "AND (a.rule_key NOT IN ('low_security_score','security_score_drop',"
+        "'new_critical_finding','port_security_violation') OR "
+        "(d.id IS NOT NULL AND (d.device_type IS NULL OR d.device_type='' OR "
+        "d.device_type IN ('cisco_ios','cisco_xe','cisco_nxos','cisco_s300')))) "
+        "ORDER BY a.status='resolved' ASC, a.created_at DESC LIMIT ?",
+        (status_filter, status_filter, severity_filter, severity_filter,
+         device_filter, device_filter, limit))
     out = []
     for r in rows:
         item = dict(r)
@@ -945,13 +965,25 @@ def list_alerts(status: str = "", severity: str = "", device_id: int | None = No
 
 def summary() -> dict[str, Any]:
     rows = db.query(
-        "SELECT severity, COUNT(*) c FROM alerts WHERE status='active' GROUP BY severity")
+        "SELECT a.severity, COUNT(*) c FROM alerts a "
+        "LEFT JOIN devices d ON d.id=a.device_id "
+        "WHERE a.status='active' AND "
+        "(a.rule_key NOT IN ('low_security_score','security_score_drop',"
+        "'new_critical_finding','port_security_violation') OR "
+        "(d.id IS NOT NULL AND (d.device_type IS NULL OR d.device_type='' OR "
+        "d.device_type IN ('cisco_ios','cisco_xe','cisco_nxos','cisco_s300')))) "
+        "GROUP BY a.severity")
     counts = dict.fromkeys(SEVERITY_FA, 0)
     for r in rows:
         counts[r["severity"]] = r["c"]
     total_active = sum(counts.values())
     total_ack = db.query_one(
-        "SELECT COUNT(*) c FROM alerts WHERE status='acknowledged'")["c"]
+        "SELECT COUNT(*) c FROM alerts a LEFT JOIN devices d ON d.id=a.device_id "
+        "WHERE a.status='acknowledged' AND "
+        "(a.rule_key NOT IN ('low_security_score','security_score_drop',"
+        "'new_critical_finding','port_security_violation') OR "
+        "(d.id IS NOT NULL AND (d.device_type IS NULL OR d.device_type='' OR "
+        "d.device_type IN ('cisco_ios','cisco_xe','cisco_nxos','cisco_s300'))))")["c"]
     return {"counts": counts, "active": total_active, "acknowledged": total_ack,
             "total": total_active + total_ack}
 

@@ -224,6 +224,12 @@ class TestSecurityScore(AlertsTestCase):
         make_device("SW1")  # risk_score پیش‌فرض -1
         self.assertEqual(alerts.r_low_security_score({"threshold": 60}), [])
 
+    def test_huawei_device_does_not_inherit_cisco_security_score_alert(self):
+        dev_id = make_device("Huawei")
+        db.execute("UPDATE devices SET device_type='huawei_vrp', risk_score=20 WHERE id=?",
+                   (dev_id,))
+        self.assertEqual(alerts.r_low_security_score({"threshold": 60}), [])
+
     def test_score_drop_detected(self):
         dev_id = make_device("SW1")
         db.execute("INSERT INTO scans(device_id, score, grade, created_at) VALUES(?,?,?,?)",
@@ -240,6 +246,15 @@ class TestSecurityScore(AlertsTestCase):
                    (dev_id, 90, "A", db.now() - 100))
         db.execute("INSERT INTO scans(device_id, score, grade, created_at) VALUES(?,?,?,?)",
                    (dev_id, 85, "B", db.now()))
+        self.assertEqual(alerts.r_security_score_drop({"min_drop": 15}), [])
+
+    def test_huawei_device_does_not_inherit_cisco_scan_drift_alerts(self):
+        dev_id = make_device("Huawei")
+        db.execute("UPDATE devices SET device_type='huawei_vrp' WHERE id=?", (dev_id,))
+        db.execute("INSERT INTO scans(device_id, score, grade, created_at) VALUES(?,?,?,?)",
+                   (dev_id, 90, "A", db.now() - 100))
+        db.execute("INSERT INTO scans(device_id, score, grade, created_at) VALUES(?,?,?,?)",
+                   (dev_id, 20, "F", db.now()))
         self.assertEqual(alerts.r_security_score_drop({"min_drop": 15}), [])
 
     def test_score_increase_ignored(self):
@@ -278,6 +293,16 @@ class TestNewCriticalFinding(AlertsTestCase):
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].context["rule_id"], "AUT-001")
         self.assertEqual(findings[0].severity, "critical")
+
+    def test_huawei_device_does_not_inherit_cisco_critical_finding_alerts(self):
+        dev_id = make_device("Huawei")
+        db.execute("UPDATE devices SET device_type='huawei_vrp' WHERE id=?", (dev_id,))
+        db.execute("INSERT INTO scans(device_id, score, grade, findings, created_at) "
+                   "VALUES(?,?,?,?,?)", (dev_id, 90, "A", "[]", db.now() - 100))
+        new = '[{"rule_id":"AUT-001","severity":"critical","title":"t","detail":"d"}]'
+        db.execute("INSERT INTO scans(device_id, score, grade, findings, created_at) "
+                   "VALUES(?,?,?,?,?)", (dev_id, 20, "F", new, db.now()))
+        self.assertEqual(alerts.r_new_critical_finding({}), [])
 
     def test_repeated_finding_not_counted_as_new(self):
         dev_id = make_device("SW1")
@@ -570,6 +595,37 @@ class TestRecordEventExternal(AlertsTestCase):
 
 
 class TestSummaryAndListing(AlertsTestCase):
+    def test_stale_cisco_security_alerts_for_huawei_are_hidden(self):
+        dev_id = make_device("Huawei")
+        db.execute("UPDATE devices SET device_type='huawei_vrp' WHERE id=?", (dev_id,))
+        now = db.now()
+        for key, severity, status in (
+                ("low_security_score", "medium", "active"),
+                ("security_score_drop", "high", "acknowledged"),
+                ("device_unreachable", "high", "active")):
+            db.execute(
+                "INSERT INTO alerts(rule_key, device_id, severity, title, detail, context, "
+                "fingerprint, status, repeat_count, created_at, updated_at) "
+                "VALUES(?,?,?,?,?,?,?, ?,1,?,?)",
+                (key, dev_id, severity, key, "detail", "{}", f"fp-{key}",
+                 status, now, now))
+        visible = alerts.list_alerts()
+        self.assertEqual([item["rule_key"] for item in visible], ["device_unreachable"])
+        summary = alerts.summary()
+        self.assertEqual(summary["active"], 1)
+        self.assertEqual(summary["acknowledged"], 0)
+        self.assertEqual(summary["counts"]["medium"], 0)
+        self.assertEqual(summary["counts"]["high"], 1)
+
+    def test_huawei_does_not_receive_stale_cisco_port_security_findings(self):
+        dev_id = make_device("Huawei")
+        db.execute("UPDATE devices SET device_type='huawei_vrp' WHERE id=?", (dev_id,))
+        db.execute(
+            "INSERT INTO port_security_state(device_id, interface, max_mac, current_mac, "
+            "violations, action, updated_at) VALUES(?,?,?,?,?,?,?)",
+            (dev_id, "GigabitEthernet0/0/1", 1, 2, 1, "restrict", db.now()))
+        self.assertEqual(alerts.r_port_security_violation({}), [])
+
     def test_summary_counts_by_severity(self):
         dev_id = make_device("SW1")
         now = db.now()
@@ -722,6 +778,21 @@ class TestPortDeviceFanoutAutoDisable(AlertsTestCase):
 
         alert = db.query_one("SELECT * FROM alerts WHERE rule_key='port_device_fanout'")
         self.assertIn("غیرفعال", alert["detail"])
+
+    def test_auto_disable_is_refused_for_huawei(self):
+        dev_id = make_device("SW-HUAWEI", password_enc="enc-pw")
+        db.execute("UPDATE devices SET device_type='huawei_vrp' WHERE id=?", (dev_id,))
+        set_intent(dev_id, [{"name": "GigabitEthernet0/0/1", "role": "access-user",
+                             "ps_maximum": 1}])
+        set_link_state(dev_id, "GigabitEthernet0/0/1", device_count=5)
+        alerts.update_rule("port_device_fanout", None, {"auto_disable": True}, "tester")
+
+        with patch.object(alerts.dev, "SwitchSession") as mock_cls:
+            alerts.evaluate_all()
+        mock_cls.assert_not_called()
+        self.assertEqual(db.query_one("SELECT COUNT(*) c FROM changes")["c"], 0)
+        alert = db.query_one("SELECT * FROM alerts WHERE rule_key='port_device_fanout'")
+        self.assertIn("Huawei VRP", alert["detail"])
 
     def test_auto_disable_off_by_default_does_not_touch_device(self):
         dev_id = make_device("SW1", password_enc="enc-pw")

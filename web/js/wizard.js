@@ -18,6 +18,12 @@ const WIZARD_STEPS = [
 ];
 
 function renderWizard() {
+  if (!State.deviceId || !State.intent) {
+    // The first step deliberately supports an empty fleet, but later steps use
+    // the selected device's intent. Do not render editable controls against null.
+    State.wizardStep = 0;
+    return WizardViews.start();
+  }
   const step = Math.min(State.wizardStep, WIZARD_STEPS.length - 1);
   const steps = WIZARD_STEPS.map((s, i) => `
     <div class="wstep ${i === step ? 'active' : ''} ${i < step ? 'done' : ''}" data-wstep="${i}">
@@ -335,6 +341,8 @@ WizardViews.review = () => {
   const warn = gen.warnings || [];
   const err = gen.errors || [];
   const delta = gen.delta || [];
+  const huaweiPreview = gen.target_vendor === 'huawei';
+  const canApplyGenerated = !huaweiPreview && gen.safe_to_apply !== false;
   return `
     ${err.length ? `<div class="alert danger"><span class="ic">⛔</span><div>
       <b>${fa(err.length)} خطا باید پیش از اعمال برطرف شود:</b><br>
@@ -348,7 +356,7 @@ WizardViews.review = () => {
         <button class="btn sm" data-act="copy-config">📋 کپی</button>
         <button class="btn sm" data-act="download-config">⬇ دانلود</button></div>
         <div class="code">${highlight(gen.config || '')}</div></div>
-      <div class="card"><div class="card-h"><h2>دستورهای تفاضلی</h2>
+      <div class="card"><div class="card-h"><h2>${huaweiPreview ? 'فرمان‌های subset برای بازبینی' : 'دستورهای تفاضلی'}</h2>
         <span class="badge ${delta.length ? 'warn' : 'ok'}">${fa(delta.length)} دستور</span>
         <span class="sp"></span>
         <button class="btn sm" data-act="copy-delta">📋 کپی</button></div>
@@ -359,8 +367,10 @@ WizardViews.review = () => {
       <h2>مقایسه با پیکربندی فعلی دستگاه</h2>
       <div class="d">سطرهای سبز اضافه و سطرهای قرمز حذف می‌شوند.</div></div>
       ${renderDiff(gen.diff.filter((d) => d.type !== 'same').slice(0, 400))}</div>` : ''}
-    <div class="card"><div class="card-h"><h2>اعمال روی دستگاه</h2>
-      <div class="d">پیش از اعمال، یک نسخه پشتیبان خودکار گرفته می‌شود.</div></div>
+    <div class="card"><div class="card-h"><h2>${huaweiPreview ? 'اجرای مستقیم غیرفعال است' : 'اعمال روی دستگاه'}</h2>
+      <div class="d">${huaweiPreview ? 'Huawei فقط برای تولید پیش‌نمایش پشتیبانی می‌شود.' : 'پیش از اعمال، یک نسخه پشتیبان خودکار گرفته می‌شود.'}</div></div>
+      ${huaweiPreview ? `<div class="alert danger"><span class="ic">🛑</span><div>
+        هیچ فرمانی به دستگاه Huawei ارسال نمی‌شود؛ اعمال، dry-run عملیاتی و بازگردانی خام تا تأیید آزمایشگاهی در دسترس نیست.</div></div>` : `
       <div class="grid g3">
         <div class="field"><label>حالت اعمال</label>
           <select id="applyMode">
@@ -378,11 +388,12 @@ WizardViews.review = () => {
       <div class="alert warn"><span class="ic">⚠️</span><div>
         «شبکه ایمن» پیش از اعمال دستور <code class="mono">reload in N</code> را تنظیم می‌کند؛
         اگر پس از تغییرات ارتباط قطع شود دستگاه خودش به پیکربندی ذخیره‌شده قبلی برمی‌گردد.
-        در صورت موفقیت، reload لغو می‌شود.</div></div>
+        در صورت موفقیت، reload لغو می‌شود.</div></div>`}
       <div class="row">
-        <button class="btn lg primary" data-act="apply-config" ${err.length ? 'disabled' : ''}>
+        ${huaweiPreview ? '' : `<button class="btn lg primary" data-act="apply-config"
+          ${err.length || !canApplyGenerated ? 'disabled' : ''}>
           🚀 اعمال روی دستگاه</button>
-        <button class="btn lg" data-act="dry-run">🧪 شبیه‌سازی (بدون اعمال)</button>
+        <button class="btn lg" data-act="dry-run">🧪 شبیه‌سازی (بدون اعمال)</button>`}
         <button class="btn lg ghost" data-act="wiz-generate">↻ تولید مجدد</button>
       </div></div>`;
 };

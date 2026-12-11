@@ -137,6 +137,15 @@ class TestViewWiring(unittest.TestCase):
         self.assertEqual(missing, [], f"آیکون تعریف‌نشده در منو: {missing}")
 
 
+class TestWizardSafety(unittest.TestCase):
+    def test_empty_fleet_cannot_render_intent_edit_steps(self):
+        renderer = JS["wizard.js"].split("function renderWizard()", 1)[1].split(
+            "const WizardViews = {}", 1)[0]
+        self.assertIn("if (!State.deviceId || !State.intent)", renderer)
+        self.assertIn("State.wizardStep = 0", renderer)
+        self.assertIn("return WizardViews.start()", renderer)
+
+
 class TestActionWiring(unittest.TestCase):
     """هر data-act که در قالب‌ها تولید می‌شود باید یک case در handleAction داشته باشد."""
 

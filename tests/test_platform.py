@@ -8,7 +8,8 @@ from unittest import mock
 
 os.environ.setdefault("CSM_DATA_DIR", tempfile.mkdtemp(prefix="csm-plat-"))
 
-from app import auth, cryptobox
+from app import auth, cryptobox, platforms
+from app import device as dev
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -25,6 +26,34 @@ LINUX_ARP = """Address                  HWtype  HWaddress           Flags Mask  
 """
 
 MACOS_ARP = "? (10.0.0.5) at de:ad:be:ef:0:11 on en0 ifscope [ethernet]\n"
+
+
+class TestPlatformRegistry(unittest.TestCase):
+    def test_empty_device_type_keeps_legacy_cisco_default(self):
+        self.assertEqual(platforms.get_platform(None).device_type, "cisco_ios")
+        self.assertEqual(platforms.get_platform("").vendor, "cisco")
+
+    def test_unknown_device_type_is_not_mapped_to_cisco(self):
+        self.assertEqual(platforms.vendor_for_device_type("future_vendor"), "unknown")
+        self.assertFalse(platforms.is_cisco("future_vendor"))
+        with self.assertRaisesRegex(ValueError, "پشتیبانی نمی‌شود"):
+            platforms.get_platform("future_vendor")
+
+    def test_switch_session_rejects_unknown_platform_before_connection(self):
+        with (mock.patch.object(dev, "NETMIKO_AVAILABLE", True),
+              self.assertRaisesRegex(dev.DeviceError, "پشتیبانی نمی‌شود")):
+            dev.SwitchSession({"device_type": "future_vendor", "host": "192.0.2.1",
+                               "username": "admin"}, "secret", "")
+
+    def test_vendor_detection_is_mixed_aware_and_ignores_comment_text(self):
+        self.assertEqual(platforms.detect_vendor("  hostname EDGE-1\ninterface Vlan10\n"),
+                         "cisco")
+        self.assertEqual(platforms.detect_vendor("sysname EDGE-2\ninterface GE0/0/1\n"),
+                         "huawei")
+        self.assertEqual(platforms.detect_vendor("! hostname only in a comment\n"),
+                         "unknown")
+        self.assertEqual(platforms.detect_vendor(
+            "hostname EDGE-1\nsysname EDGE-2\n"), "mixed")
 
 
 class TestArpParsing(unittest.TestCase):
@@ -120,16 +149,19 @@ class TestArpParsing(unittest.TestCase):
 
 
 class TestKeyPermissions(unittest.TestCase):
-    def test_windows_uses_icacls(self):
+    def test_windows_uses_absolute_icacls_path_without_shell(self):
         with mock.patch.object(cryptobox, "IS_WINDOWS", True), \
-             mock.patch.dict(os.environ, {"USERNAME": "netadmin"}), \
+             mock.patch.dict(os.environ, {"USERNAME": "netadmin",
+                                          "SystemRoot": r"C:\Windows"}), \
              mock.patch.object(cryptobox.subprocess, "run") as runner:
             cryptobox._restrict_permissions()
         self.assertTrue(runner.called)
         args = runner.call_args[0][0]
-        self.assertEqual(args[0], "icacls")
+        self.assertEqual(args[0].replace("\\", "/"),
+                         "C:/Windows/System32/icacls.exe")
         self.assertIn("/inheritance:r", args)
         self.assertIn("netadmin:(F)", args)
+        self.assertNotIn("shell", runner.call_args.kwargs)
 
     def test_posix_uses_chmod(self):
         # PosixPath.chmod قابل جایگزینی روی نمونه نیست؛ کلاس را موقتاً وصله می‌کنیم
@@ -269,7 +301,7 @@ class TestWindowsLaunchers(unittest.TestCase):
         for name in ("run.bat", "diagnose.bat"):
             with self.subTest(file=name):
                 raw = (ROOT / name).read_text(encoding="ascii")
-                labels = set(_re.findall(r"^:(\w+)", raw, _re.M))
+                labels = set(_re.findall(r"^:(\w+)", raw, _re.MULTILINE))
                 used = (set(_re.findall(r"goto :(\w+)", raw))
                         | set(_re.findall(r"call :(\w+)", raw)))
                 self.assertEqual(used - labels, set(), f"{name}: برچسب تعریف‌نشده")
